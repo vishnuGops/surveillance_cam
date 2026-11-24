@@ -9,12 +9,14 @@ from pathlib import Path
 import re
 import shutil
 import threading
+import time
 from typing import Any
 from urllib.parse import quote
 
 logger = logging.getLogger("surveillance.storage")
 
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_CACHE_TTL_SECONDS = 15.0
 
 
 class StorageManager:
@@ -25,9 +27,17 @@ class StorageManager:
         self.recordings_dir = self.data_dir / "recordings"
         self.snapshots_dir = self.data_dir / "snapshots"
         self._lock = threading.RLock()
+        self._records_cache: list[dict[str, Any]] | None = None
+        self._cache_built_at: float = 0.0
 
         self.recordings_dir.mkdir(parents=True, exist_ok=True)
         self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+
+    def invalidate_cache(self) -> None:
+        """Mark the in-memory recording index stale so the next read rescans disk."""
+        with self._lock:
+            self._records_cache = None
+            self._cache_built_at = 0.0
 
     def cleanup_stale_parts(self) -> int:
         """Remove unfinished `.part.mp4` files left behind by an unclean shutdown."""
@@ -40,6 +50,7 @@ class StorageManager:
                 except OSError:
                     logger.warning("Could not remove stale partial file %s", part_file)
             self._prune_empty_dirs_unlocked()
+            self._records_cache = None
         if removed:
             logger.info("Cleaned up %d stale partial recording file(s)", removed)
         return removed
@@ -49,15 +60,22 @@ class StorageManager:
     ) -> tuple[Path, Path, Path, Path]:
         """Return `(part_mp4, final_mp4, thumb_jpg, meta_json)` for a new loop."""
         date_str = started_at.strftime("%Y-%m-%d")
-        stem = started_at.strftime("%H-%M-%S")
-        day_dir = self.recordings_dir / camera_id / date_str
-        day_dir.mkdir(parents=True, exist_ok=True)
+        base_stem = started_at.strftime("%H-%M-%S")
+        with self._lock:
+            day_dir = self.recordings_dir / camera_id / date_str
+            day_dir.mkdir(parents=True, exist_ok=True)
 
-        part_mp4 = day_dir / f"{stem}.part.mp4"
-        final_mp4 = day_dir / f"{stem}.mp4"
-        thumb_jpg = day_dir / f"{stem}.jpg"
-        meta_json = day_dir / f"{stem}.meta.json"
-        return part_mp4, final_mp4, thumb_jpg, meta_json
+            stem = base_stem
+            suffix = 1
+            while (day_dir / f"{stem}.mp4").exists() or (day_dir / f"{stem}.part.mp4").exists():
+                stem = f"{base_stem}-{suffix}"
+                suffix += 1
+
+            part_mp4 = day_dir / f"{stem}.part.mp4"
+            final_mp4 = day_dir / f"{stem}.mp4"
+            thumb_jpg = day_dir / f"{stem}.jpg"
+            meta_json = day_dir / f"{stem}.meta.json"
+            return part_mp4, final_mp4, thumb_jpg, meta_json
 
     def save_snapshot(self, camera_id: str, jpeg_bytes: bytes) -> Path:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -141,39 +159,129 @@ class StorageManager:
             "download_url": f"/api/recordings/media/{encoded_id}?download=1",
         }
 
+    def _get_all_recordings_unlocked(
+        self, *, force_refresh: bool = False
+    ) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and self._records_cache is not None
+            and (now - self._cache_built_at) < _CACHE_TTL_SECONDS
+        ):
+            return self._records_cache
+
+        records: list[dict[str, Any]] = []
+        if self.recordings_dir.exists():
+            for mp4_path in self.recordings_dir.rglob("*.mp4"):
+                if mp4_path.name.endswith(".part.mp4"):
+                    continue
+                rec = self._read_clip_record(mp4_path)
+                if rec is not None:
+                    records.append(rec)
+
+        records.sort(key=lambda r: (r["started_at"], r["id"]), reverse=True)
+        self._records_cache = records
+        self._cache_built_at = now
+        return records
+
+    def _compute_stats_unlocked(
+        self,
+        clips: list[dict[str, Any]],
+        *,
+        max_storage_gb: float,
+        max_retention_days: int,
+    ) -> dict[str, Any]:
+        recordings_bytes = sum(c["size_bytes"] for c in clips)
+        locked_count = sum(1 for c in clips if c["locked"])
+
+        try:
+            usage = shutil.disk_usage(self.data_dir)
+            disk_total = usage.total
+            disk_used = usage.used
+            disk_free = usage.free
+        except OSError:
+            disk_total = disk_used = disk_free = 0
+
+        return {
+            "data_dir": str(self.data_dir),
+            "recordings_dir": str(self.recordings_dir),
+            "snapshots_dir": str(self.snapshots_dir),
+            "recordings_bytes": recordings_bytes,
+            "recordings_count": len(clips),
+            "locked_count": locked_count,
+            "max_storage_gb": max_storage_gb,
+            "max_retention_days": max_retention_days,
+            "disk_total_bytes": disk_total,
+            "disk_used_bytes": disk_used,
+            "disk_free_bytes": disk_free,
+        }
+
     def list_recordings(
         self,
         *,
         camera_id: str | None = None,
         date: str | None = None,
         starred_only: bool = False,
+        force_refresh: bool = False,
     ) -> list[dict[str, Any]]:
-        records: list[dict[str, Any]] = []
         with self._lock:
-            if not self.recordings_dir.exists():
-                return records
-            for mp4_path in self.recordings_dir.rglob("*.mp4"):
-                if mp4_path.name.endswith(".part.mp4"):
-                    continue
-                rec = self._read_clip_record(mp4_path)
-                if rec is None:
-                    continue
-                if camera_id and rec["camera_id"] != camera_id:
-                    continue
-                if date and rec["date"] != date:
-                    continue
-                if starred_only and not rec["locked"]:
-                    continue
-                records.append(rec)
+            all_clips = self._get_all_recordings_unlocked(force_refresh=force_refresh)
+            return [
+                dict(rec)
+                for rec in all_clips
+                if (not camera_id or rec["camera_id"] == camera_id)
+                and (not date or rec["date"] == date)
+                and (not starred_only or rec["locked"])
+            ]
 
-        records.sort(key=lambda r: (r["started_at"], r["id"]), reverse=True)
-        return records
+    def get_recordings_bundle(
+        self,
+        *,
+        camera_id: str | None = None,
+        date: str | None = None,
+        starred_only: bool = False,
+        max_storage_gb: float,
+        max_retention_days: int,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Return filtered recordings, available dates, and storage stats in one pass."""
+        with self._lock:
+            all_clips = self._get_all_recordings_unlocked(force_refresh=force_refresh)
+            dates = sorted(
+                {
+                    rec["date"]
+                    for rec in all_clips
+                    if not camera_id or rec["camera_id"] == camera_id
+                },
+                reverse=True,
+            )
+            filtered = [
+                dict(rec)
+                for rec in all_clips
+                if (not camera_id or rec["camera_id"] == camera_id)
+                and (not date or rec["date"] == date)
+                and (not starred_only or rec["locked"])
+            ]
+            stats = self._compute_stats_unlocked(
+                all_clips,
+                max_storage_gb=max_storage_gb,
+                max_retention_days=max_retention_days,
+            )
+            return {
+                "recordings": filtered,
+                "dates": dates,
+                "storage": stats,
+            }
 
     def list_available_dates(self, camera_id: str | None = None) -> list[str]:
-        dates: set[str] = set()
-        for rec in self.list_recordings(camera_id=camera_id):
-            dates.add(rec["date"])
-        return sorted(dates, reverse=True)
+        with self._lock:
+            all_clips = self._get_all_recordings_unlocked()
+            dates = {
+                rec["date"]
+                for rec in all_clips
+                if not camera_id or rec["camera_id"] == camera_id
+            }
+            return sorted(dates, reverse=True)
 
     def set_clip_lock(self, clip_id: str, locked: bool) -> dict[str, Any]:
         with self._lock:
@@ -193,12 +301,15 @@ class StorageManager:
             tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
             tmp.replace(meta_path)
 
+            self._records_cache = None
             updated = self._read_clip_record(mp4_path)
             if updated is None:
                 raise FileNotFoundError(clip_id)
             return updated
 
-    def delete_clip(self, clip_id: str, *, force: bool = False) -> bool:
+    def delete_clip(
+        self, clip_id: str, *, force: bool = False, prune_dirs: bool = True
+    ) -> bool:
         with self._lock:
             mp4_path, thumb_path, meta_path = self.resolve_clip_paths(clip_id)
             if not mp4_path.exists():
@@ -215,8 +326,51 @@ class StorageManager:
                 except OSError:
                     logger.warning("Failed deleting %s", path)
 
-            self._prune_empty_dirs_unlocked()
+            self._records_cache = None
+            if prune_dirs:
+                self._prune_empty_dirs_unlocked()
             return True
+
+    def bulk_delete_clips(
+        self,
+        clip_ids: list[str],
+        *,
+        max_storage_gb: float,
+        max_retention_days: int,
+    ) -> dict[str, Any]:
+        """Delete multiple unlocked clips and prune empty directories once."""
+        with self._lock:
+            deleted_ids: list[str] = []
+            skipped_locked: list[str] = []
+            failed_ids: list[str] = []
+            for clip_id in clip_ids:
+                try:
+                    if self.delete_clip(clip_id, force=False, prune_dirs=False):
+                        deleted_ids.append(clip_id)
+                    else:
+                        failed_ids.append(clip_id)
+                except PermissionError:
+                    skipped_locked.append(clip_id)
+                except ValueError:
+                    failed_ids.append(clip_id)
+
+            if deleted_ids:
+                self._prune_empty_dirs_unlocked()
+                self._records_cache = None
+
+            all_clips = self._get_all_recordings_unlocked(force_refresh=bool(deleted_ids))
+            stats = self._compute_stats_unlocked(
+                all_clips,
+                max_storage_gb=max_storage_gb,
+                max_retention_days=max_retention_days,
+            )
+            return {
+                "deleted": deleted_ids,
+                "deleted_count": len(deleted_ids),
+                "skipped_locked": skipped_locked,
+                "failed": failed_ids,
+                "storage": stats,
+            }
 
     def _prune_empty_dirs_unlocked(self) -> None:
         if not self.recordings_dir.exists():
@@ -242,7 +396,7 @@ class StorageManager:
         reclaimed_bytes = 0
 
         with self._lock:
-            clips = self.list_recordings()
+            clips = list(self._get_all_recordings_unlocked(force_refresh=True))
             if not clips:
                 return {"deleted_count": 0, "reclaimed_bytes": 0}
 
@@ -263,7 +417,7 @@ class StorageManager:
                     except ValueError:
                         clip_dt = None
                     if clip_dt is not None and clip_dt < cutoff:
-                        if self.delete_clip(clip["id"], force=False):
+                        if self.delete_clip(clip["id"], force=False, prune_dirs=False):
                             deleted_count += 1
                             reclaimed_bytes += clip["size_bytes"]
                             total_bytes -= clip["size_bytes"]
@@ -278,12 +432,14 @@ class StorageManager:
                         break
                     if clip["locked"]:
                         continue
-                    if self.delete_clip(clip["id"], force=False):
+                    if self.delete_clip(clip["id"], force=False, prune_dirs=False):
                         deleted_count += 1
                         reclaimed_bytes += clip["size_bytes"]
                         total_bytes -= clip["size_bytes"]
 
-            self._prune_empty_dirs_unlocked()
+            if deleted_count:
+                self._prune_empty_dirs_unlocked()
+                self._records_cache = None
 
         if deleted_count:
             logger.info(
@@ -297,31 +453,16 @@ class StorageManager:
         }
 
     def get_storage_stats(
-        self, *, max_storage_gb: float, max_retention_days: int
+        self,
+        *,
+        max_storage_gb: float,
+        max_retention_days: int,
+        force_refresh: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
-            clips = self.list_recordings()
-            recordings_bytes = sum(c["size_bytes"] for c in clips)
-            locked_count = sum(1 for c in clips if c["locked"])
-
-            try:
-                usage = shutil.disk_usage(self.data_dir)
-                disk_total = usage.total
-                disk_used = usage.used
-                disk_free = usage.free
-            except OSError:
-                disk_total = disk_used = disk_free = 0
-
-            return {
-                "data_dir": str(self.data_dir),
-                "recordings_dir": str(self.recordings_dir),
-                "snapshots_dir": str(self.snapshots_dir),
-                "recordings_bytes": recordings_bytes,
-                "recordings_count": len(clips),
-                "locked_count": locked_count,
-                "max_storage_gb": max_storage_gb,
-                "max_retention_days": max_retention_days,
-                "disk_total_bytes": disk_total,
-                "disk_used_bytes": disk_used,
-                "disk_free_bytes": disk_free,
-            }
+            clips = self._get_all_recordings_unlocked(force_refresh=force_refresh)
+            return self._compute_stats_unlocked(
+                clips,
+                max_storage_gb=max_storage_gb,
+                max_retention_days=max_retention_days,
+            )

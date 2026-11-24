@@ -212,7 +212,13 @@ class LoopRecorder:
         part_mp4, final_mp4, thumb_jpg, meta_json = self._seg_paths
         started_dt = self._seg_started_dt or datetime.now()
         ended_dt = datetime.now()
-        duration = max(0.0, time.monotonic() - self._seg_started_mono)
+        wall_duration = max(0.0, time.monotonic() - self._seg_started_mono)
+        # Prefer actual encoded PTS span so mid-segment camera disconnects don't inflate duration.
+        duration = (
+            self._last_pts / 1000.0
+            if self._last_pts > 0
+            else wall_duration
+        )
         frames_written = self._seg_frames
         width = self._seg_width
         height = self._seg_height
@@ -263,7 +269,10 @@ class LoopRecorder:
                 "frames": frames_written,
                 "locked": False,
             }
-            meta_json.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            tmp_meta = meta_json.with_suffix(".tmp")
+            tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            tmp_meta.replace(meta_json)
+            self.storage.invalidate_cache()
             with self._lock:
                 self._segments_completed += 1
             logger.info(

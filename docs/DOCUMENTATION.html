@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="doc-source-sha256" content="5f137a83886aabb5b25f5d0416e420911873c64ff2f6d7c7745ea895c8603641" />
+    <meta name="doc-source-sha256" content="ea0517faedbc5d9890136652cb4bbaea5c0f293f1d3338a71a65772f2cd7c525" />
     <title>EYEz — Project &amp; Architecture Documentation</title>
     <style>
       :root {
@@ -336,7 +336,7 @@
         <nav class="toc"><div class="toc">
 <ul>
 <li><a href="#1-overview">1. Overview</a><ul>
-<li><a href="#current-feature-set-v030">Current Feature Set (v0.3.0)</a></li>
+<li><a href="#current-feature-set-v062">Current Feature Set (v0.6.2)</a></li>
 </ul>
 </li>
 <li><a href="#2-system-architecture">2. System Architecture</a><ul>
@@ -365,6 +365,7 @@
 <li><a href="#7-web-dashboard-guide">7. Web Dashboard Guide</a></li>
 <li><a href="#8-keeping-docs-in-sync">8. Keeping Docs in Sync</a></li>
 <li><a href="#9-changelog">9. Changelog</a><ul>
+<li><a href="#v062-2026-11-24">v0.6.2 — 2026-11-24</a></li>
 <li><a href="#v061-2026-11-24">v0.6.1 — 2026-11-24</a></li>
 <li><a href="#v060-2026-11-24">v0.6.0 — 2026-11-24</a></li>
 <li><a href="#v050-2026-11-24">v0.5.0 — 2026-11-24</a></li>
@@ -384,7 +385,7 @@
 </nav>
         <div class="sync-meta">
           Synced from DOCUMENTATION.md<br />
-          SHA-256: 5f137a83886a
+          SHA-256: ea0517faedbc
         </div>
       </aside>
 
@@ -396,7 +397,7 @@
 <hr />
 <h2 id="1-overview">1. Overview</h2>
 <p><strong>EYEz (<code>surveillance_cam</code>)</strong> is a lightweight, local-first multi-camera home surveillance application built with Python, FastAPI, OpenCV, and PyAV. It turns a Windows PC with one or more USB webcams into a matte-black &amp; tactical-orange Network Video Recorder (NVR) with continuous 5-minute H.264 loop recording, structured disk storage on <code>C:</code>, rolling retention cleanup, and a Batcomputer-inspired two-tab dashboard rendered entirely in <strong>Iosevka</strong>.</p>
-<h3 id="current-feature-set-v030">Current Feature Set (<code>v0.3.0</code>)</h3>
+<h3 id="current-feature-set-v062">Current Feature Set (<code>v0.6.2</code>)</h3>
 <ul>
 <li><strong>Multi-Camera USB Auto-Discovery:</strong> Automatically scans connected USB webcams on startup and on demand (<code>SCAN USB</code>), pulls Windows PnP friendly device names, and persists per-camera configuration.</li>
 <li><strong>Live Multi-Camera Streaming (<code>30 FPS</code> MJPG):</strong> Independent background capture thread per camera using DirectShow constructor parameters (<code>CAP_PROP_FOURCC=MJPG</code>) serving simultaneous MJPEG viewers without hardware contention.</li>
@@ -889,6 +890,25 @@
 </code></pre>
 <hr />
 <h2 id="9-changelog">9. Changelog</h2>
+<h3 id="v062-2026-11-24"><code>v0.6.2</code> — 2026-11-24</h3>
+<ul>
+<li><strong>Recorded Video Hover Fix:</strong> Set <code>pointer-events: none</code> on <code>.video-center-overlay</code> (keeping <code>pointer-events: auto</code> only on <code>#btn-center-action</code> while paused) so hovering anywhere on the recorded <code>&lt;video controls&gt;</code> surface reveals the native bottom scrub slider and icons.</li>
+<li><strong>24/7 Watchdog &amp; Graceful Shutdown Hardening (<code>eyez_service.py</code>, <code>app.py</code>):</strong></li>
+<li>Added a Windows Job Object (<code>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</code>) and <code>taskkill /T /F</code> fallback so the <code>.venv</code> shim and child <code>python.exe</code> never leak as orphans on restart or forced termination.</li>
+<li>Added an authenticated loopback-only <code>POST /api/internal/shutdown</code> hook plus Uvicorn <code>timeout_graceful_shutdown=3</code> and MJPEG viewer wake-up so active <code>.part.mp4</code> recordings flush cleanly even while live browser tabs are connected.</li>
+<li>Moved <code>SingleInstanceLock</code> acquisition ahead of Pillow/<code>pystray</code> imports and <code>setup_logging()</code> so the 1-minute Task Scheduler watchdog ping exits rapidly with zero <code>eyez.log</code> handle contention.</li>
+<li>Normalized <code>0.0.0.0</code> / <code>::</code> bind hosts to <code>127.0.0.1</code> for local watchdog health checks and dashboard launch.</li>
+<li><strong>Storage Caching &amp; Non-Blocking API (<code>storage.py</code>, <code>app.py</code>, <code>recorder.py</code>):</strong></li>
+<li>Added an in-memory TTL recording index cache (invalidated on finalize, lock toggle, delete, cleanup, and <code>?refresh=1</code>) and single-pass <code>get_recordings_bundle()</code> + <code>bulk_delete_clips()</code> (pruning empty dirs once), offloading stats calls via <code>asyncio.to_thread</code>.</li>
+<li>Added atomic <code>.tmp</code> + <code>.replace()</code> writes for <code>.meta.json</code>, PTS-based clip duration tracking, and same-second segment filename collision suffixing.</li>
+<li>Added a Windows <code>ProactorEventLoop</code> asyncio exception filter to silence benign <code>WinError 10054</code> client disconnect tracebacks in <code>eyez.log</code>.</li>
+<li><strong>Capture &amp; CLI Improvements (<code>camera.py</code>, <code>config.py</code>, <code>app.py</code>):</strong></li>
+<li>Optimized <code>_draw_overlay()</code> to blend only the compact bottom-left ROI instead of copying/blending full 720p frames, and throttled idle JPEG encoding to 1 FPS when no live viewers are connected.</li>
+<li>Preserved explicit CLI overrides (<code>--segment-seconds</code>, <code>--max-storage-gb</code>, <code>--max-days</code>) over saved <code>config.json</code> values.</li>
+<li><strong>Dashboard UX Fixes (<code>static/app.js</code>):</strong></li>
+<li>Prevented 2-second polling from rebuilding the Camera filter dropdown or Focus bar when unchanged, added an in-flight guard, and paused polling/streams while the browser tab is hidden.</li>
+<li>Persisted selected playback speed (<code>defaultPlaybackRate</code> + <code>loadedmetadata</code>) across clip switches and added automatic MJPEG <code>&lt;img&gt;</code> reconnect with backoff on stream errors or camera recovery.</li>
+</ul>
 <h3 id="v061-2026-11-24"><code>v0.6.1</code> — 2026-11-24</h3>
 <ul>
 <li>Added Tailscale tailnet-only HTTPS remote access (<code>scripts/setup_tailscale.ps1</code>) on dedicated port <code>8443</code> (<code>https://vish-homeserver.tail796df0.ts.net:8443</code> → <code>http://127.0.0.1:8000</code>), keeping existing port <code>443</code> Funnel routes isolated and ensuring zero local recording disruption when Tailscale pauses for Surfshark.</li>

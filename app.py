@@ -6,8 +6,12 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
+import hmac
 import logging
+import os
 from pathlib import Path
+import sys
+import threading
 from typing import AsyncGenerator
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -28,6 +32,31 @@ logger = logging.getLogger("surveillance.app")
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
+APP_VERSION = "0.6.2"
+
+
+def _install_windows_asyncio_filter() -> None:
+    """Silence benign WinError 10054 ProactorEventLoop disconnect noise on Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    prev_handler = loop.get_exception_handler()
+
+    def _filtered_handler(
+        current_loop: asyncio.AbstractEventLoop, context: dict
+    ) -> None:
+        exc = context.get("exception")
+        if isinstance(exc, ConnectionResetError) and getattr(exc, "winerror", None) == 10054:
+            return
+        if prev_handler is not None:
+            prev_handler(current_loop, context)
+        else:
+            current_loop.default_exception_handler(context)
+
+    loop.set_exception_handler(_filtered_handler)
 
 
 class CameraUpdatePayload(BaseModel):
@@ -53,18 +82,22 @@ class StorageSettingsPayload(BaseModel):
 
 
 def _build_mjpeg_response(
-    camera: CameraStream, request: Request
+    camera: CameraStream,
+    request: Request,
+    shutdown_event: threading.Event,
 ) -> StreamingResponse:
     async def frame_generator() -> AsyncGenerator[bytes, None]:
         camera.add_viewer()
         last_frame_id = -1
         try:
-            while True:
+            while not shutdown_event.is_set() and not camera.is_stopping:
                 if await request.is_disconnected():
                     break
                 frame_id, jpeg = await asyncio.to_thread(
-                    camera.wait_for_frame, last_frame_id, 2.0
+                    camera.wait_for_frame, last_frame_id, 0.5
                 )
+                if shutdown_event.is_set() or camera.is_stopping:
+                    break
                 if jpeg is None or frame_id == last_frame_id:
                     continue
                 last_frame_id = frame_id
@@ -90,29 +123,40 @@ def _build_mjpeg_response(
     )
 
 
-def create_app(settings: AppSettings | None = None) -> FastAPI:
+def create_app(
+    settings: AppSettings | None = None,
+    *,
+    cli_overrides: set[str] | None = None,
+) -> FastAPI:
     cfg = settings or AppSettings()
-    config_store = ConfigStore(cfg)
+    config_store = ConfigStore(cfg, cli_overrides=cli_overrides)
     storage = StorageManager(cfg.data_dir)
     manager = CameraManager(config_store=config_store, storage=storage)
+    shutdown_event = threading.Event()
+    shutdown_token = os.getenv("EYEZ_SHUTDOWN_TOKEN", "").strip()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        _install_windows_asyncio_filter()
         await asyncio.to_thread(manager.start)
         try:
             yield
         finally:
+            shutdown_event.set()
+            manager.wake_all_viewers()
             await asyncio.to_thread(manager.stop)
 
     app = FastAPI(
         title="EYEz Surveillance NVR",
-        version="0.3.0",
+        version=APP_VERSION,
         lifespan=lifespan,
     )
     app.state.settings = cfg
     app.state.config_store = config_store
     app.state.storage = storage
     app.state.manager = manager
+    app.state.shutdown_event = shutdown_event
+    app.state.uvicorn_server = None
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -121,13 +165,33 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    @app.post("/api/internal/shutdown", include_in_schema=False)
+    async def internal_shutdown(request: Request) -> dict:
+        if not shutdown_token:
+            raise HTTPException(status_code=404, detail="Not found")
+        client_host = request.client.host if request.client else ""
+        if client_host not in {"127.0.0.1", "::1"}:
+            raise HTTPException(status_code=403, detail="Loopback only")
+        provided = request.headers.get("X-EYEz-Shutdown-Token", "")
+        if not hmac.compare_digest(provided, shutdown_token):
+            raise HTTPException(status_code=403, detail="Invalid shutdown token")
+
+        logger.info("Graceful shutdown requested by EYEz supervisor")
+        shutdown_event.set()
+        manager.wake_all_viewers()
+        server = getattr(app.state, "uvicorn_server", None)
+        if server is not None:
+            server.should_exit = True
+        return {"shutting_down": True}
+
     # ------------------------------------------------------------------
     # Multi-camera endpoints
     # ------------------------------------------------------------------
     @app.get("/api/cameras")
     async def list_cameras() -> dict:
         cameras = manager.list_camera_statuses()
-        stats = storage.get_storage_stats(
+        stats = await asyncio.to_thread(
+            storage.get_storage_stats,
             max_storage_gb=cfg.max_storage_gb,
             max_retention_days=cfg.max_retention_days,
         )
@@ -161,7 +225,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         camera = manager.get_camera(cam_id)
         if camera is None:
             raise HTTPException(status_code=404, detail=f"Camera '{cam_id}' not found")
-        return _build_mjpeg_response(camera, request)
+        return _build_mjpeg_response(camera, request, shutdown_event)
 
     @app.get("/api/cameras/{cam_id}/snapshot")
     async def camera_snapshot(
@@ -193,26 +257,17 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         camera_id: str | None = Query(default=None),
         date: str | None = Query(default=None),
         starred_only: bool = Query(default=False),
+        refresh: bool = Query(default=False),
     ) -> dict:
-        recordings = await asyncio.to_thread(
-            storage.list_recordings,
+        return await asyncio.to_thread(
+            storage.get_recordings_bundle,
             camera_id=camera_id or None,
             date=date or None,
             starred_only=starred_only,
-        )
-        dates = await asyncio.to_thread(
-            storage.list_available_dates, camera_id=camera_id or None
-        )
-        stats = await asyncio.to_thread(
-            storage.get_storage_stats,
             max_storage_gb=cfg.max_storage_gb,
             max_retention_days=cfg.max_retention_days,
+            force_refresh=refresh,
         )
-        return {
-            "recordings": recordings,
-            "dates": dates,
-            "storage": stats,
-        }
 
     @app.get("/api/recordings/media/{clip_id:path}")
     async def serve_recording_media(
@@ -277,33 +332,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     @app.post("/api/recordings/bulk-delete")
     async def bulk_delete_recordings(payload: BulkDeletePayload) -> dict:
-        def _do_bulk_delete() -> dict:
-            deleted_ids: list[str] = []
-            skipped_locked: list[str] = []
-            failed_ids: list[str] = []
-            for clip_id in payload.ids:
-                try:
-                    if storage.delete_clip(clip_id, force=False):
-                        deleted_ids.append(clip_id)
-                    else:
-                        failed_ids.append(clip_id)
-                except PermissionError:
-                    skipped_locked.append(clip_id)
-                except ValueError:
-                    failed_ids.append(clip_id)
-            stats = storage.get_storage_stats(
-                max_storage_gb=cfg.max_storage_gb,
-                max_retention_days=cfg.max_retention_days,
-            )
-            return {
-                "deleted": deleted_ids,
-                "deleted_count": len(deleted_ids),
-                "skipped_locked": skipped_locked,
-                "failed": failed_ids,
-                "storage": stats,
-            }
-
-        return await asyncio.to_thread(_do_bulk_delete)
+        return await asyncio.to_thread(
+            storage.bulk_delete_clips,
+            payload.ids,
+            max_storage_gb=cfg.max_storage_gb,
+            max_retention_days=cfg.max_retention_days,
+        )
 
     # ------------------------------------------------------------------
     # Storage & retention endpoints
@@ -366,7 +400,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         camera = manager.get_first_camera()
         if camera is None:
             raise HTTPException(status_code=503, detail="No cameras detected")
-        return _build_mjpeg_response(camera, request)
+        return _build_mjpeg_response(camera, request, shutdown_event)
 
     @app.get("/snapshot")
     async def legacy_snapshot() -> Response:
@@ -381,7 +415,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     @app.get("/api/status")
     async def legacy_status() -> dict:
         cameras = manager.list_camera_statuses()
-        stats = storage.get_storage_stats(
+        stats = await asyncio.to_thread(
+            storage.get_storage_stats,
             max_storage_gb=cfg.max_storage_gb,
             max_retention_days=cfg.max_retention_days,
         )
@@ -410,20 +445,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--segment-seconds",
         type=int,
-        default=defaults.segment_duration_seconds,
-        help="Loop recording length in seconds (default: 300 = 5 minutes)",
+        default=None,
+        help="Override loop recording length in seconds (default: config.json or 300)",
     )
     parser.add_argument(
         "--max-storage-gb",
         type=float,
-        default=defaults.max_storage_gb,
-        help="Rolling storage limit in GB (0 disables; default: 50)",
+        default=None,
+        help="Override rolling storage limit in GB (0 disables; default: config.json or 50)",
     )
     parser.add_argument(
         "--max-days",
         type=int,
-        default=defaults.max_retention_days,
-        help="Rolling retention age in days (0 disables; default: 7)",
+        default=None,
+        help="Override rolling retention age in days (0 disables; default: config.json or 7)",
     )
     parser.add_argument("--width", type=int, default=defaults.default_width, help="Default capture width")
     parser.add_argument("--height", type=int, default=defaults.default_height, help="Default capture height")
@@ -432,28 +467,66 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+class _EYEzUvicornServer(uvicorn.Server):
+    """Uvicorn server that immediately wakes MJPEG viewers on shutdown signals."""
+
+    def __init__(self, config: uvicorn.Config, fastapi_app: FastAPI) -> None:
+        super().__init__(config)
+        self._fastapi_app = fastapi_app
+
+    def handle_exit(self, sig: int, frame) -> None:
+        self._fastapi_app.state.shutdown_event.set()
+        self._fastapi_app.state.manager.wake_all_viewers()
+        super().handle_exit(sig, frame)
+
+
 if __name__ == "__main__":
     args = parse_args()
+    defaults = AppSettings()
+    cli_overrides: set[str] = set()
+    if args.segment_seconds is not None:
+        cli_overrides.add("segment_duration_seconds")
+    if args.max_storage_gb is not None:
+        cli_overrides.add("max_storage_gb")
+    if args.max_days is not None:
+        cli_overrides.add("max_retention_days")
+
     runtime_settings = AppSettings(
         data_dir=Path(args.data_dir),
         host=args.host,
         port=args.port,
-        segment_duration_seconds=args.segment_seconds,
-        max_storage_gb=args.max_storage_gb,
-        max_retention_days=args.max_days,
+        segment_duration_seconds=(
+            args.segment_seconds
+            if args.segment_seconds is not None
+            else defaults.segment_duration_seconds
+        ),
+        max_storage_gb=(
+            args.max_storage_gb
+            if args.max_storage_gb is not None
+            else defaults.max_storage_gb
+        ),
+        max_retention_days=(
+            args.max_days
+            if args.max_days is not None
+            else defaults.max_retention_days
+        ),
         default_width=args.width,
         default_height=args.height,
         default_fps=args.fps,
         jpeg_quality=args.quality,
     )
-    runtime_app = create_app(runtime_settings)
+    runtime_app = create_app(runtime_settings, cli_overrides=cli_overrides)
     print(
         f"EYEz Surveillance NVR running at http://{runtime_settings.host}:{runtime_settings.port} "
         f"(storage: {runtime_settings.data_dir})"
     )
-    uvicorn.run(
+    uvicorn_config = uvicorn.Config(
         runtime_app,
         host=runtime_settings.host,
         port=runtime_settings.port,
         log_level="info",
+        timeout_graceful_shutdown=3,
     )
+    server = _EYEzUvicornServer(uvicorn_config, runtime_app)
+    runtime_app.state.uvicorn_server = server
+    server.run()

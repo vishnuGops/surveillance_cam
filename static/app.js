@@ -19,7 +19,12 @@
     },
     playbackSpeed: 1,
     renamingCameraId: null,
-    streamsPaused: new Set(),
+    lastFocusBarSig: "",
+    lastCameraFilterSig: "",
+    cameraOnlineState: new Map(),
+    streamReconnectTimers: new Map(),
+    streamBackoffMs: new Map(),
+    isFetchingCameras: false,
   };
 
   // ---------------- DOM ----------------
@@ -195,27 +200,62 @@
   tabCameras.addEventListener("click", () => setActiveTab("cameras"));
   tabRecordings.addEventListener("click", () => setActiveTab("recordings"));
 
+  function clearStreamReconnect(camId) {
+    const timer = state.streamReconnectTimers.get(camId);
+    if (timer) {
+      window.clearTimeout(timer);
+      state.streamReconnectTimers.delete(camId);
+    }
+  }
+
+  function shouldCameraStream(camId) {
+    if (document.hidden) return false;
+    if (state.activeTab !== "cameras") return false;
+    if (state.layout === "focus" && state.focusedCameraId !== camId) return false;
+    return true;
+  }
+
+  function startStreamImg(img, camId, { forceReload = false } = {}) {
+    clearStreamReconnect(camId);
+    if (!forceReload && img.dataset.streaming === "1") return;
+    img.dataset.streaming = "1";
+    img.src = `/api/cameras/${encodeURIComponent(camId)}/stream?t=${Date.now()}`;
+  }
+
+  function stopStreamImg(img, camId) {
+    clearStreamReconnect(camId);
+    state.streamBackoffMs.delete(camId);
+    if (img.dataset.streaming) {
+      img.removeAttribute("src");
+      delete img.dataset.streaming;
+    }
+  }
+
+  function scheduleStreamReconnect(img, camId) {
+    if (!shouldCameraStream(camId)) return;
+    if (state.streamReconnectTimers.has(camId)) return;
+    const prev = state.streamBackoffMs.get(camId) || 1500;
+    const delay = Math.min(5000, prev);
+    state.streamBackoffMs.set(camId, Math.min(5000, Math.round(delay * 1.6)));
+    const timer = window.setTimeout(() => {
+      state.streamReconnectTimers.delete(camId);
+      if (!img.isConnected || !shouldCameraStream(camId)) return;
+      startStreamImg(img, camId, { forceReload: true });
+    }, delay);
+    state.streamReconnectTimers.set(camId, timer);
+  }
+
   function syncStreamSources() {
     const cards = cameraWall.querySelectorAll(".cam-card");
     cards.forEach((card) => {
       const camId = card.dataset.camId;
       const img = card.querySelector("img.cam-stream-img");
       if (!img) return;
-      const isFocusedHidden =
-        state.layout === "focus" && state.focusedCameraId !== camId;
-      const shouldStream =
-        state.activeTab === "cameras" &&
-        !state.streamsPaused.has(camId) &&
-        !isFocusedHidden;
 
-      if (shouldStream) {
-        if (!img.dataset.streaming) {
-          img.src = `/api/cameras/${encodeURIComponent(camId)}/stream?t=${Date.now()}`;
-          img.dataset.streaming = "1";
-        }
-      } else if (img.dataset.streaming) {
-        img.removeAttribute("src");
-        delete img.dataset.streaming;
+      if (shouldCameraStream(camId)) {
+        startStreamImg(img, camId);
+      } else {
+        stopStreamImg(img, camId);
       }
     });
   }
@@ -268,7 +308,16 @@
   function renderFocusBar() {
     const inFocus = state.layout === "focus" && state.cameras.length > 0;
     focusBar.hidden = !inFocus;
-    if (!inFocus) return;
+    if (!inFocus) {
+      state.lastFocusBarSig = "";
+      return;
+    }
+
+    const sig =
+      `${state.focusedCameraId || ""}|` +
+      state.cameras.map((c) => `${c.id}:${c.index}:${c.name}`).join(",");
+    if (sig === state.lastFocusBarSig) return;
+    state.lastFocusBarSig = sig;
 
     focusStrip.innerHTML = "";
     state.cameras.forEach((cam) => {
@@ -365,6 +414,17 @@
         </div>
       </div>
     `;
+
+    const streamImg = card.querySelector("img.cam-stream-img");
+    streamImg.addEventListener("load", () => {
+      state.streamBackoffMs.delete(cam.id);
+      clearStreamReconnect(cam.id);
+    });
+    streamImg.addEventListener("error", () => {
+      if (streamImg.dataset.streaming === "1") {
+        scheduleStreamReconnect(streamImg, cam.id);
+      }
+    });
 
     // Clicking card header or viewport in Grid mode enters Focus mode
     card.querySelectorAll('[data-focus-trigger="1"]').forEach((el) => {
@@ -497,15 +557,23 @@
       cam.active_viewers === 1 ? "" : "S"
     } · ${cam.recording.segments_completed} SAVED`;
 
-    dot.classList.toggle("is-online", Boolean(cam.online));
-    dot.classList.toggle("is-offline", !cam.online);
-    hudStatus.textContent = cam.online ? "ONLINE" : "OFFLINE";
+    const prevOnline = state.cameraOnlineState.get(cam.id);
+    const isOnline = Boolean(cam.online);
+    state.cameraOnlineState.set(cam.id, isOnline);
 
-    if (!cam.online) {
+    dot.classList.toggle("is-online", isOnline);
+    dot.classList.toggle("is-offline", !isOnline);
+    hudStatus.textContent = isOnline ? "ONLINE" : "OFFLINE";
+
+    if (!isOnline) {
       overlay.textContent = (cam.error || "WAITING FOR SIGNAL...").toUpperCase();
       overlay.hidden = false;
     } else {
       overlay.hidden = true;
+      if (prevOnline === false && imgEl && shouldCameraStream(cam.id)) {
+        state.streamBackoffMs.delete(cam.id);
+        startStreamImg(imgEl, cam.id, { forceReload: true });
+      }
     }
 
     const recActive = Boolean(cam.recording?.active);
@@ -565,6 +633,9 @@
     cameraWall.querySelectorAll(".cam-card").forEach((card) => {
       const id = card.dataset.camId;
       if (!cams.some((c) => c.id === id)) {
+        clearStreamReconnect(id);
+        state.cameraOnlineState.delete(id);
+        state.streamBackoffMs.delete(id);
         card.remove();
       }
     });
@@ -595,7 +666,6 @@
   }
 
   function populateCameraFilterOptions() {
-    const previous = filterCamera.value;
     const known = new Map();
     state.cameras.forEach((c) => known.set(c.id, c.name));
     state.recordings.forEach((r) => {
@@ -604,6 +674,11 @@
       }
     });
 
+    const sig = [...known.entries()].map(([id, name]) => `${id}:${name}`).join(",");
+    if (sig === state.lastCameraFilterSig) return;
+    state.lastCameraFilterSig = sig;
+
+    const previous = filterCamera.value;
     filterCamera.innerHTML = `<option value="">ALL CAMERAS</option>`;
     known.forEach((name, id) => {
       const opt = document.createElement("option");
@@ -611,7 +686,7 @@
       opt.textContent = name.toUpperCase();
       filterCamera.appendChild(opt);
     });
-    if ([...known.keys()].includes(previous)) {
+    if (known.has(previous)) {
       filterCamera.value = previous;
     }
   }
@@ -641,21 +716,12 @@
   }
 
   // ---------------- RECORDINGS ARCHIVE ----------------
-  let pauseRevealTimer = null;
-  let playerControlsVisible = false;
   let playerBuffering = false;
-
-  function clearPauseRevealTimer() {
-    window.clearTimeout(pauseRevealTimer);
-    pauseRevealTimer = null;
-  }
 
   function syncPlayerOverlay() {
     const hasClip = Boolean(state.selectedClipId);
     videoCenterOverlay.hidden = !hasClip;
     if (!hasClip) {
-      clearPauseRevealTimer();
-      playerControlsVisible = false;
       playerBuffering = false;
       centerBufferRing.hidden = true;
       return;
@@ -666,29 +732,15 @@
 
     videoCenterOverlay.classList.toggle("is-paused", paused);
     videoCenterOverlay.classList.toggle("is-playing", !paused);
-    videoCenterOverlay.classList.toggle(
-      "is-controls-visible",
-      !paused && playerControlsVisible
-    );
     videoCenterOverlay.classList.toggle("is-buffering", showBuffer);
     centerBufferRing.hidden = !showBuffer;
 
+    btnCenterAction.tabIndex = paused ? 0 : -1;
+    btnCenterAction.setAttribute("aria-hidden", String(!paused));
     btnCenterAction.setAttribute(
       "aria-label",
       paused ? "Play video" : "Pause video"
     );
-  }
-
-  function revealPauseBriefly() {
-    playerControlsVisible = true;
-    syncPlayerOverlay();
-    clearPauseRevealTimer();
-    pauseRevealTimer = window.setTimeout(() => {
-      if (!recordingPlayer.paused) {
-        playerControlsVisible = false;
-        syncPlayerOverlay();
-      }
-    }, 2600);
   }
 
   // Click on Play / Pause button in center
@@ -697,8 +749,6 @@
     if (!state.selectedClipId) return;
 
     if (recordingPlayer.paused || recordingPlayer.ended) {
-      playerControlsVisible = false;
-      clearPauseRevealTimer();
       if (recordingPlayer.readyState < 3) {
         playerBuffering = true;
       }
@@ -707,34 +757,14 @@
         syncPlayerOverlay();
       });
       syncPlayerOverlay();
-    } else if (playerControlsVisible) {
-      // Clicking Pause while Pause icon is shown pauses playback
-      clearPauseRevealTimer();
-      playerControlsVisible = false;
+    } else {
       playerBuffering = false;
       recordingPlayer.pause();
       syncPlayerOverlay();
     }
   });
 
-  // Tapping video area while playing reveals Pause icon (continues playing)
-  videoCenterOverlay.addEventListener("click", () => {
-    if (!state.selectedClipId) return;
-    if (recordingPlayer.paused || recordingPlayer.ended) {
-      return;
-    }
-    if (playerControlsVisible) {
-      clearPauseRevealTimer();
-      playerControlsVisible = false;
-      syncPlayerOverlay();
-    } else {
-      revealPauseBriefly();
-    }
-  });
-
   recordingPlayer.addEventListener("play", () => {
-    clearPauseRevealTimer();
-    playerControlsVisible = false;
     if (recordingPlayer.readyState < 3) {
       playerBuffering = true;
     }
@@ -743,7 +773,6 @@
 
   recordingPlayer.addEventListener("playing", () => {
     playerBuffering = false;
-    playerControlsVisible = false;
     syncPlayerOverlay();
   });
 
@@ -767,17 +796,17 @@
   });
 
   recordingPlayer.addEventListener("pause", () => {
-    clearPauseRevealTimer();
-    playerControlsVisible = false;
     playerBuffering = false;
     syncPlayerOverlay();
   });
 
   recordingPlayer.addEventListener("ended", () => {
-    clearPauseRevealTimer();
-    playerControlsVisible = false;
     playerBuffering = false;
     syncPlayerOverlay();
+  });
+
+  recordingPlayer.addEventListener("loadedmetadata", () => {
+    recordingPlayer.playbackRate = state.playbackSpeed;
   });
 
   recordingPlayer.addEventListener("error", () => {
@@ -788,8 +817,6 @@
   function selectClip(clipId) {
     const clip = state.recordings.find((r) => r.id === clipId);
     state.selectedClipId = clip ? clip.id : null;
-    clearPauseRevealTimer();
-    playerControlsVisible = false;
     playerBuffering = false;
 
     clipList.querySelectorAll(".clip-item").forEach((btn) => {
@@ -818,6 +845,7 @@
     }
 
     recordingPlayer.src = clip.video_url;
+    recordingPlayer.defaultPlaybackRate = state.playbackSpeed;
     recordingPlayer.playbackRate = state.playbackSpeed;
     recordingPlayer.load();
     syncPlayerOverlay();
@@ -1018,6 +1046,7 @@
     btn.addEventListener("click", () => {
       const speed = Number(btn.dataset.speed || 1);
       state.playbackSpeed = speed;
+      recordingPlayer.defaultPlaybackRate = speed;
       recordingPlayer.playbackRate = speed;
       speedButtons.forEach((b) =>
         b.classList.toggle("is-active", Number(b.dataset.speed) === speed)
@@ -1100,7 +1129,7 @@
   });
 
   btnRefreshRecordings.addEventListener("click", () => {
-    fetchRecordings();
+    fetchRecordings({ forceRefresh: true });
     showToast("Archive refreshed");
   });
 
@@ -1252,6 +1281,8 @@
 
   // ---------------- DATA FETCHING ----------------
   async function fetchCameras() {
+    if (state.isFetchingCameras) return;
+    state.isFetchingCameras = true;
     try {
       const data = await apiJson("/api/cameras");
       state.cameras = data.cameras || [];
@@ -1261,14 +1292,17 @@
       renderStorageHud();
     } catch {
       systemSummary.textContent = "LINK LOST // RECONNECTING TO LOCALHOST...";
+    } finally {
+      state.isFetchingCameras = false;
     }
   }
 
-  async function fetchRecordings() {
+  async function fetchRecordings({ forceRefresh = false } = {}) {
     const params = new URLSearchParams();
     if (state.filters.cameraId) params.set("camera_id", state.filters.cameraId);
     if (state.filters.date) params.set("date", state.filters.date);
     if (state.filters.starredOnly) params.set("starred_only", "true");
+    if (forceRefresh) params.set("refresh", "1");
     try {
       const data = await apiJson(`/api/recordings?${params.toString()}`);
       state.recordings = data.recordings || [];
@@ -1281,7 +1315,18 @@
     }
   }
 
+  document.addEventListener("visibilitychange", () => {
+    syncStreamSources();
+    if (!document.hidden) {
+      fetchCameras();
+    }
+  });
+
   // Boot
   fetchCameras();
-  window.setInterval(fetchCameras, 2000);
+  window.setInterval(() => {
+    if (!document.hidden) {
+      fetchCameras();
+    }
+  }, 2000);
 })();

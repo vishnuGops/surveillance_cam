@@ -955,16 +955,16 @@ body {
   display: none !important;
 }
 
-/* YouTube-style centered Play / Pause / Buffering tactical overlay */
+/* Centered Play / Buffering tactical overlay (pointer-events pass through to <video controls>) */
 .video-center-overlay {
   position: absolute;
   inset-block-start: 0;
   inset-inline: 0;
-  inset-block-end: 56px; /* Keep native bottom scrub bar clickable */
+  inset-block-end: 56px; /* Keep native bottom scrub bar un-dimmed */
   z-index: 4;
   display: grid;
   place-items: center;
-  cursor: pointer;
+  pointer-events: none;
   user-select: none;
   transition: background-color 160ms ease;
 }
@@ -988,6 +988,7 @@ body {
   display: grid;
   place-items: center;
   cursor: pointer;
+  pointer-events: auto;
   padding: 0;
   box-shadow: 0 0 28px rgb(255 106 0 / 32%);
   transition: transform 140ms ease, background-color 140ms ease,
@@ -1018,17 +1019,11 @@ body {
   display: none;
 }
 
-/* Hide center action button cleanly while playing unless tapped to reveal Pause */
-.video-center-overlay.is-playing:not(.is-controls-visible) .center-action-btn {
+/* Hide center action button cleanly while playing so hover & clicks go directly to <video> */
+.video-center-overlay.is-playing .center-action-btn {
   opacity: 0;
   transform: scale(0.88);
   pointer-events: none;
-}
-
-.video-center-overlay.is-playing.is-controls-visible .center-action-btn {
-  opacity: 1;
-  transform: scale(1);
-  pointer-events: auto;
 }
 
 /* Hide Play/Pause button while buffering so only our orange spinner shows */

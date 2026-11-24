@@ -153,6 +153,14 @@ class CameraStream:
             self.recorder.set_enabled(False)
             self.stop()
 
+    @property
+    def is_stopping(self) -> bool:
+        return self._stop_event.is_set()
+
+    def wake_viewers(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+
     def add_viewer(self) -> None:
         with self._cond:
             self._active_viewers += 1
@@ -268,17 +276,20 @@ class CameraStream:
         thickness = 1
         (text_w, text_h), baseline = cv2.getTextSize(label, font, scale, thickness)
 
-        frame_h = frame.shape[0]
+        frame_h, frame_w = frame.shape[:2]
         pad_x, pad_y = 10, 7
         box_h = text_h + baseline + pad_y * 2
         x1 = 12
-        y2 = max(box_h + 4, frame_h - 14)
-        y1 = y2 - box_h
-        x2 = x1 + text_w + pad_x * 2
+        y2 = min(frame_h, max(box_h + 4, frame_h - 14))
+        y1 = max(0, y2 - box_h)
+        x2 = min(frame_w, x1 + text_w + pad_x * 2)
 
-        overlay = frame.copy()
-        cv2.rectangle(overlay, (x1, y1), (x2, y2), (8, 11, 17), -1)
-        cv2.addWeighted(overlay, 0.62, frame, 0.38, 0, frame)
+        # Blend only the compact ROI slice instead of copying the entire 720p frame.
+        if x2 > x1 and y2 > y1:
+            roi = frame[y1:y2, x1:x2]
+            tint = roi.copy()
+            tint[:] = (8, 11, 17)
+            cv2.addWeighted(tint, 0.62, roi, 0.38, 0, roi)
 
         text_org = (x1 + pad_x, y1 + pad_y + text_h)
         cv2.putText(
@@ -316,6 +327,7 @@ class CameraStream:
 
             consecutive_failures = 0
             frame_times.clear()
+            last_idle_jpeg_at = 0.0
 
             try:
                 while not self._stop_event.is_set():
@@ -351,10 +363,6 @@ class CameraStream:
                     if self.recorder.enabled:
                         self.recorder.submit_frame(frame, now)
 
-                    encoded_ok, buffer = cv2.imencode(".jpg", frame, encode_params)
-                    if not encoded_ok:
-                        continue
-
                     frame_times.append(now)
                     fps = 0.0
                     if len(frame_times) >= 2:
@@ -363,16 +371,33 @@ class CameraStream:
                             fps = (len(frame_times) - 1) / span
 
                     height, width = frame.shape[:2]
-                    jpeg_bytes = buffer.tobytes()
 
                     with self._cond:
-                        self._latest_jpeg = jpeg_bytes
-                        self._frame_id += 1
+                        has_viewers = self._active_viewers > 0
+                        need_jpeg = (
+                            has_viewers
+                            or self._latest_jpeg is None
+                            or (now - last_idle_jpeg_at) >= 1.0
+                        )
+
+                    jpeg_bytes: bytes | None = None
+                    if need_jpeg:
+                        encoded_ok, buffer = cv2.imencode(".jpg", frame, encode_params)
+                        if encoded_ok:
+                            jpeg_bytes = buffer.tobytes()
+                            if not has_viewers:
+                                last_idle_jpeg_at = now
+
+                    with self._cond:
+                        if jpeg_bytes is not None:
+                            self._latest_jpeg = jpeg_bytes
+                            self._frame_id += 1
                         self._online = True
                         self._error = None
                         self._resolution = (width, height)
                         self._fps = fps
-                        self._cond.notify_all()
+                        if jpeg_bytes is not None:
+                            self._cond.notify_all()
 
                     elapsed = time.monotonic() - loop_start
                     remaining = min_frame_interval - elapsed
@@ -432,6 +457,12 @@ class CameraManager:
             daemon=True,
         )
         self._retention_thread.start()
+
+    def wake_all_viewers(self) -> None:
+        with self._lock:
+            streams = list(self._streams.values())
+        for stream in streams:
+            stream.wake_viewers()
 
     def stop(self) -> None:
         self._retention_stop.set()

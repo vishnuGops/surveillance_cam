@@ -8,7 +8,7 @@
 
 **EYEz (`surveillance_cam`)** is a lightweight, local-first multi-camera home surveillance application built with Python, FastAPI, OpenCV, and PyAV. It turns a Windows PC with one or more USB webcams into a matte-black & tactical-orange Network Video Recorder (NVR) with continuous 5-minute H.264 loop recording, structured disk storage on `C:`, rolling retention cleanup, and a Batcomputer-inspired two-tab dashboard rendered entirely in **Iosevka**.
 
-### Current Feature Set (`v0.3.0`)
+### Current Feature Set (`v0.6.2`)
 
 - **Multi-Camera USB Auto-Discovery:** Automatically scans connected USB webcams on startup and on demand (`SCAN USB`), pulls Windows PnP friendly device names, and persists per-camera configuration.
 - **Live Multi-Camera Streaming (`30 FPS` MJPG):** Independent background capture thread per camera using DirectShow constructor parameters (`CAP_PROP_FOURCC=MJPG`) serving simultaneous MJPEG viewers without hardware contention.
@@ -264,6 +264,24 @@ C:\SurveillanceData\
 ---
 
 ## 9. Changelog
+
+### `v0.6.2` — 2026-11-24
+- **Recorded Video Hover Fix:** Set `pointer-events: none` on `.video-center-overlay` (keeping `pointer-events: auto` only on `#btn-center-action` while paused) so hovering anywhere on the recorded `<video controls>` surface reveals the native bottom scrub slider and icons.
+- **24/7 Watchdog & Graceful Shutdown Hardening (`eyez_service.py`, `app.py`):**
+  - Added a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and `taskkill /T /F` fallback so the `.venv` shim and child `python.exe` never leak as orphans on restart or forced termination.
+  - Added an authenticated loopback-only `POST /api/internal/shutdown` hook plus Uvicorn `timeout_graceful_shutdown=3` and MJPEG viewer wake-up so active `.part.mp4` recordings flush cleanly even while live browser tabs are connected.
+  - Moved `SingleInstanceLock` acquisition ahead of Pillow/`pystray` imports and `setup_logging()` so the 1-minute Task Scheduler watchdog ping exits rapidly with zero `eyez.log` handle contention.
+  - Normalized `0.0.0.0` / `::` bind hosts to `127.0.0.1` for local watchdog health checks and dashboard launch.
+- **Storage Caching & Non-Blocking API (`storage.py`, `app.py`, `recorder.py`):**
+  - Added an in-memory TTL recording index cache (invalidated on finalize, lock toggle, delete, cleanup, and `?refresh=1`) and single-pass `get_recordings_bundle()` + `bulk_delete_clips()` (pruning empty dirs once), offloading stats calls via `asyncio.to_thread`.
+  - Added atomic `.tmp` + `.replace()` writes for `.meta.json`, PTS-based clip duration tracking, and same-second segment filename collision suffixing.
+  - Added a Windows `ProactorEventLoop` asyncio exception filter to silence benign `WinError 10054` client disconnect tracebacks in `eyez.log`.
+- **Capture & CLI Improvements (`camera.py`, `config.py`, `app.py`):**
+  - Optimized `_draw_overlay()` to blend only the compact bottom-left ROI instead of copying/blending full 720p frames, and throttled idle JPEG encoding to 1 FPS when no live viewers are connected.
+  - Preserved explicit CLI overrides (`--segment-seconds`, `--max-storage-gb`, `--max-days`) over saved `config.json` values.
+- **Dashboard UX Fixes (`static/app.js`):**
+  - Prevented 2-second polling from rebuilding the Camera filter dropdown or Focus bar when unchanged, added an in-flight guard, and paused polling/streams while the browser tab is hidden.
+  - Persisted selected playback speed (`defaultPlaybackRate` + `loadedmetadata`) across clip switches and added automatic MJPEG `<img>` reconnect with backoff on stream errors or camera recovery.
 
 ### `v0.6.1` — 2026-11-24
 - Added Tailscale tailnet-only HTTPS remote access (`scripts/setup_tailscale.ps1`) on dedicated port `8443` (`https://vish-homeserver.tail796df0.ts.net:8443` → `http://127.0.0.1:8000`), keeping existing port `443` Funnel routes isolated and ensuring zero local recording disruption when Tailscale pauses for Surfshark.

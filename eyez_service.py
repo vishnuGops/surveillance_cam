@@ -14,20 +14,20 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from ctypes import wintypes
 import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+import secrets
 import signal
 import subprocess
 import sys
 import threading
 import time
+from typing import Any
 import urllib.request
 import webbrowser
-
-from PIL import Image, ImageDraw
-import pystray
 
 from config import DEFAULT_DATA_DIR
 
@@ -37,6 +37,123 @@ MUTEX_NAME = "Local\\EYEzSurveillanceServiceMutex"
 # Windows SetThreadExecutionState flags
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
+
+# Windows Job Object constants (ensure child python.exe tree dies cleanly with supervisor)
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+JobObjectExtendedLimitInformation = 9
+PROCESS_SET_QUOTA = 0x0100
+PROCESS_TERMINATE = 0x0001
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", wintypes.DWORD),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", wintypes.DWORD),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", wintypes.DWORD),
+        ("SchedulingClass", wintypes.DWORD),
+    ]
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64),
+        ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64),
+        ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64),
+        ("OtherTransferCount", ctypes.c_uint64),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class ProcessJobGuard:
+    """Windows Job Object so spawned venv shim + child python.exe never leak as orphans."""
+
+    def __init__(self) -> None:
+        self._handle: int | None = None
+        if sys.platform != "win32":
+            return
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+            kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+            kernel32.SetInformationJobObject.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_int,
+                wintypes.LPVOID,
+                wintypes.DWORD,
+            ]
+            kernel32.SetInformationJobObject.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
+            job = kernel32.CreateJobObjectW(None, None)
+            if not job:
+                return
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ok = kernel32.SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+            if ok:
+                self._handle = int(job)
+            else:
+                kernel32.CloseHandle(job)
+        except Exception:
+            self._handle = None
+
+    def assign(self, pid: int) -> bool:
+        if sys.platform != "win32" or not self._handle:
+            return False
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
+            proc_handle = kernel32.OpenProcess(
+                PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, pid
+            )
+            if not proc_handle:
+                return False
+            try:
+                return bool(kernel32.AssignProcessToJobObject(self._handle, proc_handle))
+            finally:
+                kernel32.CloseHandle(proc_handle)
+        except Exception:
+            return False
+
+    def close(self) -> None:
+        if sys.platform == "win32" and self._handle:
+            try:
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+                kernel32.CloseHandle.restype = wintypes.BOOL
+                kernel32.CloseHandle(self._handle)
+            except Exception:
+                pass
+            self._handle = None
 
 
 class SingleInstanceLock:
@@ -49,20 +166,29 @@ class SingleInstanceLock:
     def acquire(self) -> bool:
         if sys.platform != "win32":
             return True
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
         handle = kernel32.CreateMutexW(None, False, self.name)
+        last_err = ctypes.get_last_error()
         if not handle:
             return True
         # ERROR_ALREADY_EXISTS == 183
-        if kernel32.GetLastError() == 183:
+        if last_err == 183:
             kernel32.CloseHandle(handle)
             return False
-        self._handle = handle
+        self._handle = int(handle)
         return True
 
     def release(self) -> None:
         if sys.platform == "win32" and self._handle:
-            ctypes.windll.kernel32.CloseHandle(self._handle)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.CloseHandle(self._handle)
             self._handle = None
 
 
@@ -104,8 +230,10 @@ def setup_logging(data_dir: Path) -> tuple[logging.Logger, Path]:
     return logger, log_file
 
 
-def build_tray_icon_image(online: bool = True) -> Image.Image:
+def build_tray_icon_image(online: bool = True) -> Any:
     """Render a crisp 64x64 matte-black & tactical-orange EYEz icon."""
+    from PIL import Image, ImageDraw
+
     size = 64
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -172,13 +300,16 @@ class EYEzSupervisor:
         self.port = port
         self.data_dir = data_dir
         self.logger = logger
-        self.url = f"http://{host}:{port}"
+        self.probe_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
+        self.url = f"http://{self.probe_host}:{port}"
 
         self._stop_event = threading.Event()
         self._restart_event = threading.Event()
         self._proc_lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
-        self._tray: pystray.Icon | None = None
+        self._shutdown_token: str = ""
+        self._job_guard = ProcessJobGuard()
+        self._tray: Any = None
         self._watchdog_thread: threading.Thread | None = None
 
     def _spawn_server(self) -> subprocess.Popen[str]:
@@ -199,10 +330,16 @@ class EYEzSupervisor:
                 subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
             )
 
+        token = secrets.token_hex(24)
+        env = os.environ.copy()
+        env["EYEZ_SHUTDOWN_TOKEN"] = token
+        self._shutdown_token = token
+
         self.logger.info("Starting EYEz server: %s", " ".join(cmd))
         proc = subprocess.Popen(
             cmd,
             cwd=str(APP_DIR),
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -210,6 +347,7 @@ class EYEzSupervisor:
             errors="replace",
             creationflags=creationflags,
         )
+        self._job_guard.assign(proc.pid)
         threading.Thread(
             target=self._pump_output,
             args=(proc,),
@@ -229,29 +367,72 @@ class EYEzSupervisor:
         except Exception:
             pass
 
+    def _request_http_shutdown(self) -> bool:
+        if not self._shutdown_token:
+            return False
+        try:
+            req = urllib.request.Request(
+                f"{self.url}/api/internal/shutdown",
+                data=b"",
+                method="POST",
+                headers={"X-EYEz-Shutdown-Token": self._shutdown_token},
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+
+    def _kill_process_tree(self, proc: subprocess.Popen[str]) -> None:
+        """Force-terminate the venv shim AND its child python.exe so no orphan holds port/camera."""
+        if sys.platform == "win32":
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                    capture_output=True,
+                    timeout=5.0,
+                    check=False,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            except Exception:
+                pass
+        try:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=3.0)
+        except Exception:
+            pass
+
     def _terminate_server(self) -> None:
         with self._proc_lock:
             proc = self._proc
         if proc is None or proc.poll() is not None:
             return
         self.logger.info("Stopping EYEz server (pid=%s)...", proc.pid)
+
+        # 1. Preferred: authenticated loopback shutdown so active MP4 loops flush cleanly even under pythonw.exe.
+        if self._request_http_shutdown():
+            try:
+                proc.wait(timeout=8.0)
+                self.logger.info("EYEz server stopped gracefully (exit=%s)", proc.poll())
+                return
+            except subprocess.TimeoutExpired:
+                self.logger.warning("Graceful HTTP shutdown timed out; escalating...")
+
+        # 2. Fallback: console signal (works when launched from a console session).
         try:
             if sys.platform == "win32":
-                # CTRL_BREAK_EVENT triggers Uvicorn's graceful shutdown so active MP4 loops flush cleanly.
                 proc.send_signal(signal.CTRL_BREAK_EVENT)
             else:
                 proc.terminate()
-            proc.wait(timeout=8.0)
+            proc.wait(timeout=3.0)
         except Exception:
-            try:
-                proc.terminate()
-                proc.wait(timeout=4.0)
-            except Exception:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=3.0)
-                except Exception:
-                    pass
+            pass
+
+        # 3. Last resort: kill entire process tree (shim + base python.exe).
+        if proc.poll() is None:
+            self.logger.warning("Force-terminating EYEz server process tree (pid=%s)", proc.pid)
+            self._kill_process_tree(proc)
+
         self.logger.info("EYEz server stopped (exit=%s)", proc.poll())
 
     def _check_health(self) -> bool:
@@ -369,6 +550,8 @@ class EYEzSupervisor:
                 while not self._stop_event.is_set():
                     self._stop_event.wait(1.0)
             else:
+                import pystray
+
                 menu = pystray.Menu(
                     pystray.MenuItem("Open EYEz Dashboard", self.open_dashboard, default=True),
                     pystray.MenuItem("Open Recordings Folder", self.open_recordings),
@@ -388,6 +571,7 @@ class EYEzSupervisor:
             self._stop_event.set()
             if self._watchdog_thread is not None:
                 self._watchdog_thread.join(timeout=12.0)
+            self._job_guard.close()
             set_prevent_sleep(False)
             self.logger.info("EYEz supervisor exited cleanly")
 
@@ -409,13 +593,14 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    data_dir = Path(args.data_dir)
-    logger, _log_file = setup_logging(data_dir)
-
+    # Acquire single-instance Mutex BEFORE importing Pillow/pystray or opening eyez.log
+    # so the 1-minute Task Scheduler watchdog ping exits in <20ms with zero file lock contention.
     lock = SingleInstanceLock(MUTEX_NAME)
     if not lock.acquire():
-        # Another EYEz instance is already running — exit silently (normal for 1-min watchdog ping).
         return 0
+
+    data_dir = Path(args.data_dir)
+    logger, _log_file = setup_logging(data_dir)
 
     supervisor = EYEzSupervisor(
         host=args.host,

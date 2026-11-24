@@ -115,8 +115,14 @@ class AppSettings:
 class ConfigStore:
     """Thread-safe persistent JSON store under `<data_dir>/config.json`."""
 
-    def __init__(self, settings: AppSettings) -> None:
+    def __init__(
+        self,
+        settings: AppSettings,
+        *,
+        cli_overrides: set[str] | None = None,
+    ) -> None:
         self.settings = settings
+        self._cli_overrides: set[str] = set(cli_overrides or ())
         self._lock = threading.RLock()
         self.config_path = self.settings.data_dir / "config.json"
         self.cameras: dict[str, CameraConfig] = {}
@@ -134,15 +140,24 @@ class ConfigStore:
             logger.exception("Failed to read %s; using defaults", self.config_path)
             return
 
-        if "segment_duration_seconds" in raw:
+        if (
+            "segment_duration_seconds" in raw
+            and "segment_duration_seconds" not in self._cli_overrides
+        ):
             self.settings.segment_duration_seconds = max(
                 10, int(raw["segment_duration_seconds"])
             )
-        if "max_storage_gb" in raw:
+        if "max_storage_gb" in raw and "max_storage_gb" not in self._cli_overrides:
             self.settings.max_storage_gb = max(0.0, float(raw["max_storage_gb"]))
-        if "max_retention_days" in raw:
+        if (
+            "max_retention_days" in raw
+            and "max_retention_days" not in self._cli_overrides
+        ):
             self.settings.max_retention_days = max(0, int(raw["max_retention_days"]))
-        if "auto_record_new_cameras" in raw:
+        if (
+            "auto_record_new_cameras" in raw
+            and "auto_record_new_cameras" not in self._cli_overrides
+        ):
             self.settings.auto_record_new_cameras = bool(raw["auto_record_new_cameras"])
 
         for cam_id, cam_data in raw.get("cameras", {}).items():
@@ -152,6 +167,9 @@ class ConfigStore:
                 self.cameras[cam_id] = CameraConfig.from_dict(cam_data)
             except Exception:
                 logger.warning("Skipping invalid camera config for %s", cam_id)
+
+        if self._cli_overrides:
+            self._save_unlocked()
 
     def _save_unlocked(self) -> None:
         payload = {
