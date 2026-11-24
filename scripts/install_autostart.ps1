@@ -35,7 +35,7 @@ if (-not (Test-Path $ServiceScript)) {
 
 New-Item -ItemType Directory -Force -Path (Join-Path $DataDir "logs") | Out-Null
 
-$CurrentUser = "$env:USERDOMAIN\$env:USERNAME"
+$CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $Arguments = "`"$ServiceScript`" --host $BindHost --port $Port --data-dir `"$DataDir`""
 
 $Action = New-ScheduledTaskAction `
