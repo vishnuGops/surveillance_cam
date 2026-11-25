@@ -19,6 +19,9 @@ import cv2
 import numpy as np
 
 VALID_NIGHT_MODES = {"auto", "on", "off"}
+# "full": temporal denoise + gamma LUT + CLAHE (~5-7 ms/720p frame on a desktop CPU).
+# "lite": gamma LUT only, for the Raspberry Pi where "full" costs >100 ms per 720p frame.
+VALID_NIGHT_PROFILES = {"full", "lite"}
 
 
 class NightVisionProcessor:
@@ -32,8 +35,10 @@ class NightVisionProcessor:
         exit_luma: float = 88.0,
         hold_seconds: float = 1.5,
         gamma: float = 0.56,
+        profile: str = "full",
     ) -> None:
         self._lock = threading.Lock()
+        self._profile = profile if profile in VALID_NIGHT_PROFILES else "full"
         self._mode = mode if mode in VALID_NIGHT_MODES else "auto"
         self._enter_luma = enter_luma
         self._exit_luma = exit_luma
@@ -89,6 +94,7 @@ class NightVisionProcessor:
                 "luma": round(self._last_luma, 1),
                 "enter_luma": self._enter_luma,
                 "exit_luma": self._exit_luma,
+                "profile": self._profile,
             }
 
     def _measure_luma(self, frame: np.ndarray) -> float:
@@ -139,6 +145,9 @@ class NightVisionProcessor:
 
         if not is_active:
             return frame, False
+
+        if self._profile == "lite":
+            return cv2.LUT(frame, self._gamma_lut), True
 
         # Single-pass YCrCb enhancement: fast OpenCV SIMD temporal denoise + LUT + CLAHE
         ycrcb = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)

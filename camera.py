@@ -6,6 +6,9 @@ from collections import deque
 from datetime import datetime
 import json
 import logging
+import os
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 import threading
@@ -22,6 +25,56 @@ from storage import StorageManager
 logger = logging.getLogger("surveillance.camera")
 
 FrameHook = Callable[[Any, float], Any]
+
+IS_LINUX = sys.platform.startswith("linux")
+V4L_BY_ID = Path("/dev/v4l/by-id")
+
+# Applied with v4l2-ctl when a camera opens on Linux; unknown controls are ignored.
+# exposure_dynamic_framerate=0 stops UVC cameras (e.g. Logitech C922) from halving their
+# frame rate in low light to lengthen exposure, which matters for a night-time camera.
+DEFAULT_V4L2_CONTROLS = os.getenv(
+    "SURVEILLANCE_V4L2_CONTROLS", "exposure_dynamic_framerate=0"
+)
+
+
+def _list_linux_cameras() -> list[tuple[str, int, str]]:
+    """Return (stable by-id path, /dev/videoN index, friendly name) for each UVC camera."""
+    if not IS_LINUX or not V4L_BY_ID.is_dir():
+        return []
+    cameras: list[tuple[str, int, str]] = []
+    for link in sorted(V4L_BY_ID.glob("*-video-index0")):
+        try:
+            node = Path(os.path.realpath(link)).name  # e.g. "video0"
+            index = int(node.removeprefix("video"))
+        except (OSError, ValueError):
+            continue
+        name = ""
+        try:
+            name = (Path("/sys/class/video4linux") / node / "name").read_text().strip()
+        except OSError:
+            pass
+        cameras.append((str(link), index, name or f"Camera {index}"))
+    return cameras
+
+
+def _apply_v4l2_controls(device: str, cam_id: str) -> None:
+    if not IS_LINUX or not DEFAULT_V4L2_CONTROLS.strip() or shutil.which("v4l2-ctl") is None:
+        return
+    for control in DEFAULT_V4L2_CONTROLS.split(","):
+        control = control.strip()
+        if not control:
+            continue
+        result = subprocess.run(
+            ["v4l2-ctl", "-d", device, "-c", control],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+        if result.returncode == 0:
+            logger.info("[%s] Set %s", cam_id, control)
+        else:
+            logger.debug("[%s] v4l2-ctl %s: %s", cam_id, control, result.stderr.strip())
 
 
 def _query_windows_camera_names() -> list[str]:
@@ -58,9 +111,14 @@ def _query_windows_camera_names() -> list[str]:
     return []
 
 
-def _probe_camera_index(index: int) -> bool:
-    """Return True if a capture device opens and yields a frame at `index`."""
-    backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+def _probe_camera_index(index: int | str) -> bool:
+    """Return True if a capture device opens and yields a frame at `index` (or path)."""
+    if sys.platform == "win32":
+        backend = cv2.CAP_DSHOW
+    elif IS_LINUX:
+        backend = cv2.CAP_V4L2
+    else:
+        backend = cv2.CAP_ANY
     cap = cv2.VideoCapture(index, backend)
     try:
         if not cap.isOpened():
@@ -85,7 +143,10 @@ class CameraStream:
         self.settings = settings
         self.storage = storage
         self.frame_hooks: list[FrameHook] = []
-        self.night_vision = NightVisionProcessor(mode=cam_config.night_mode)
+        self.night_vision = NightVisionProcessor(
+            mode=cam_config.night_mode, profile=settings.night_vision_profile
+        )
+        self._passthrough = settings.pipeline == "passthrough"
 
         self.recorder = LoopRecorder(
             camera_id=cam_config.id,
@@ -93,6 +154,11 @@ class CameraStream:
             get_segment_duration=lambda: self.settings.segment_duration_seconds,
             storage=storage,
             on_segment_complete=on_segment_complete,
+            get_record_fps=lambda: self.settings.record_fps,
+            encoder=settings.video_encoder,
+            hw_bitrate_kbps=settings.hw_bitrate_kbps,
+            queue_frames=settings.recorder_queue_frames,
+            prepare_frame=self._prepare_for_record,
         )
 
         self._stop_event = threading.Event()
@@ -191,6 +257,8 @@ class CameraStream:
             return {
                 "id": self.config.id,
                 "index": self.config.index,
+                "device": self.config.device or None,
+                "pipeline": "passthrough" if self._passthrough else "decode",
                 "name": self.config.name,
                 "enabled": self.config.enabled,
                 "online": self._online,
@@ -215,7 +283,16 @@ class CameraStream:
         if sys.platform == "win32":
             backends.append(("CAP_DSHOW", cv2.CAP_DSHOW))
             backends.append(("CAP_MSMF", cv2.CAP_MSMF))
+        if IS_LINUX:
+            backends.append(("CAP_V4L2", cv2.CAP_V4L2))
         backends.append(("CAP_ANY", cv2.CAP_ANY))
+
+        # Linux opens the stable /dev/v4l/by-id path when known; Windows uses the index.
+        source: int | str = self.config.device or self.config.index
+        if IS_LINUX:
+            _apply_v4l2_controls(
+                self.config.device or f"/dev/video{self.config.index}", self.config.id
+            )
 
         mjpg_fourcc = int(cv2.VideoWriter_fourcc(*"MJPG"))
         capture_params = [
@@ -232,10 +309,10 @@ class CameraStream:
         for name, backend in backends:
             # Passing FOURCC/resolution/FPS via constructor params ensures DirectShow
             # negotiates hardware MJPG (30 FPS) instead of falling back to YUY2 (7.5 FPS).
-            cap = cv2.VideoCapture(self.config.index, backend, capture_params)
+            cap = cv2.VideoCapture(source, backend, capture_params)
             if not cap.isOpened():
                 cap.release()
-                cap = cv2.VideoCapture(self.config.index, backend)
+                cap = cv2.VideoCapture(source, backend)
                 if cap.isOpened():
                     cap.set(cv2.CAP_PROP_FOURCC, mjpg_fourcc)
                     cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.config.width)
@@ -243,6 +320,9 @@ class CameraStream:
                     cap.set(cv2.CAP_PROP_FPS, self.config.fps)
 
             if cap.isOpened():
+                if self._passthrough:
+                    # Hand back the camera's own MJPEG bytes instead of decoded BGR.
+                    cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
                 ok, _ = cap.read()
                 if ok:
                     actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -252,9 +332,9 @@ class CameraStream:
                         chr((raw_fourcc >> (8 * i)) & 0xFF) for i in range(4)
                     ).strip("\x00")
                     logger.info(
-                        "[%s] Opened index %d via %s (%dx%d, fourcc=%s)",
+                        "[%s] Opened %s via %s (%dx%d, fourcc=%s)",
                         self.config.id,
-                        self.config.index,
+                        source,
                         name,
                         actual_w,
                         actual_h,
@@ -303,6 +383,80 @@ class CameraStream:
             cv2.LINE_AA,
         )
 
+    def _prepare_for_record(self, frame: Any, now: float) -> Any:
+        """Night vision, frame hooks and timestamp overlay for a frame about to be recorded.
+
+        Used by the passthrough pipeline, where it runs on the recorder thread.
+        """
+        frame, night_active = self.night_vision.process(frame, now)
+        for hook in self.frame_hooks:
+            try:
+                processed = hook(frame, now)
+                if processed is not None:
+                    frame = processed
+            except Exception:
+                logger.exception("[%s] Frame hook failed", self.config.id)
+        self._draw_overlay(frame, night_active=night_active)
+        return frame
+
+    def _passthrough_loop(self, cap: cv2.VideoCapture, frame_times: deque[float]) -> None:
+        """Serve camera MJPEG bytes as-is; only frames due for recording get decoded.
+
+        Returns when the camera stops delivering frames (caller reconnects) or on stop.
+        """
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        encode_params = [
+            int(cv2.IMWRITE_JPEG_QUALITY),
+            max(10, min(100, self.settings.jpeg_quality)),
+        ]
+        consecutive_failures = 0
+        while not self._stop_event.is_set():
+            ok, buf = cap.read()
+            if not ok or buf is None or buf.size == 0:
+                consecutive_failures += 1
+                if consecutive_failures >= 15:
+                    logger.warning("[%s] Read failed; reconnecting...", self.config.id)
+                    with self._cond:
+                        self._online = False
+                        self._fps = 0.0
+                        self._error = "Signal lost; reconnecting..."
+                    return
+                time.sleep(0.05)
+                continue
+            consecutive_failures = 0
+            now = time.monotonic()
+
+            if buf.ndim == 3:
+                # Backend ignored CONVERT_RGB=0 and decoded anyway: fall back to re-encoding.
+                height, width = buf.shape[:2]
+                if self.recorder.enabled:
+                    self.recorder.submit_frame(self._prepare_for_record(buf, now), now)
+                encoded_ok, encoded = cv2.imencode(".jpg", buf, encode_params)
+                if not encoded_ok:
+                    continue
+                jpeg_bytes = encoded.tobytes()
+            else:
+                jpeg_bytes = buf.tobytes()
+                if self.recorder.wants_frame(now):
+                    self.recorder.submit_jpeg(jpeg_bytes, now)
+
+            frame_times.append(now)
+            fps = 0.0
+            if len(frame_times) >= 2:
+                span = frame_times[-1] - frame_times[0]
+                if span > 0:
+                    fps = (len(frame_times) - 1) / span
+
+            with self._cond:
+                self._latest_jpeg = jpeg_bytes
+                self._frame_id += 1
+                self._online = True
+                self._error = None
+                self._resolution = (width, height)
+                self._fps = fps
+                self._cond.notify_all()
+
     def _capture_loop(self) -> None:
         encode_params = [
             int(cv2.IMWRITE_JPEG_QUALITY),
@@ -330,6 +484,9 @@ class CameraStream:
             last_idle_jpeg_at = 0.0
 
             try:
+                if self._passthrough:
+                    self._passthrough_loop(cap, frame_times)
+                    continue
                 while not self._stop_event.is_set():
                     loop_start = time.monotonic()
                     ok, frame = cap.read()
@@ -499,8 +656,34 @@ class CameraManager:
                 stream.start()
             return stream
 
+    def _scan_linux_devices(self) -> list[dict[str, Any]] | None:
+        """Linux: register cameras by stable /dev/v4l/by-id path. None = no by-id dir."""
+        devices = _list_linux_cameras()
+        if not devices:
+            return None
+        with self._lock:
+            active_devices = {s.config.device for s in self._streams.values()}
+        discovered_new: list[str] = []
+        for device, index, name in devices:
+            if device in active_devices:
+                continue
+            if not _probe_camera_index(device):
+                logger.info("Skipping %s: no frames", device)
+                continue
+            cam_cfg = self.config_store.ensure_camera_device(device, index, default_name=name)
+            self._register_stream(cam_cfg)
+            discovered_new.append(cam_cfg.id)
+            logger.info("Discovered USB camera %s (%s) at %s", cam_cfg.id, cam_cfg.name, device)
+        if discovered_new:
+            logger.info("Camera scan added: %s", ", ".join(discovered_new))
+        return self.list_camera_statuses()
+
     def scan_cameras(self) -> list[dict[str, Any]]:
         """Probe USB webcam indices and register any newly detected cameras."""
+        if IS_LINUX:
+            linux_result = self._scan_linux_devices()
+            if linux_result is not None:
+                return linux_result
         friendly_names = _query_windows_camera_names()
         with self._lock:
             active_indices = {s.config.index for s in self._streams.values()}

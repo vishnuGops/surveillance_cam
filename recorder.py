@@ -3,6 +3,11 @@
 Runs an isolated encoder thread per camera so disk I/O and video compression
 never stall the live MJPEG feed. Uses millisecond wall-clock PTS timestamps so
 variable USB webcam framerates always play back at real-time speed in browsers.
+
+On Linux (Raspberry Pi) the recorder can also take raw camera JPEG bytes: it decodes
+them here, off the capture thread, applies the camera's `prepare_frame` hook (night
+vision + timestamp overlay), and encodes with the Pi's hardware H.264 encoder
+(`h264_v4l2m2m`), falling back to libx264 if the hardware encoder fails.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ import json
 import logging
 from pathlib import Path
 import queue
+import sys
 import threading
 import time
 from typing import Any, Callable
@@ -25,6 +31,11 @@ from storage import StorageManager
 
 logger = logging.getLogger("surveillance.recorder")
 
+IS_LINUX = sys.platform.startswith("linux")
+HW_ENCODER = "h264_v4l2m2m"
+
+PrepareFrame = Callable[[np.ndarray, float], np.ndarray]
+
 
 class LoopRecorder:
     """Continuously encodes incoming BGR frames into rotating H.264 MP4 segments."""
@@ -36,6 +47,12 @@ class LoopRecorder:
         get_segment_duration: Callable[[], int],
         storage: StorageManager,
         on_segment_complete: Callable[[Path], None] | None = None,
+        *,
+        get_record_fps: Callable[[], float] = lambda: 0.0,
+        encoder: str = "auto",
+        hw_bitrate_kbps: int = 1200,
+        queue_frames: int = 60,
+        prepare_frame: PrepareFrame | None = None,
     ) -> None:
         self.camera_id = camera_id
         self._get_camera_name = get_camera_name
@@ -43,8 +60,17 @@ class LoopRecorder:
         self.storage = storage
         self._on_segment_complete = on_segment_complete
 
-        self._queue: queue.Queue[tuple[np.ndarray, float] | None] = queue.Queue(
-            maxsize=60
+        self._get_record_fps = get_record_fps
+        self._encoder_pref = (encoder or "auto").strip()
+        self._hw_bitrate = max(100, int(hw_bitrate_kbps)) * 1000
+        self._hw_failed = False
+        self._prepare_frame = prepare_frame
+        self._next_due: float = 0.0
+        self._codec_name: str = ""
+
+        # Items are (BGR frame | raw JPEG bytes, monotonic timestamp), or None to wake.
+        self._queue: queue.Queue[tuple[np.ndarray | bytes, float] | None] = queue.Queue(
+            maxsize=max(2, int(queue_frames))
         )
         self._lock = threading.Lock()
         self._enabled = False
@@ -105,14 +131,43 @@ class LoopRecorder:
             self._thread.join(timeout=8.0)
             self._thread = None
 
+    def _due(self, timestamp: float) -> bool:
+        """Rate-limit recorded frames to `record_fps` (0 = keep every frame)."""
+        fps = self._get_record_fps()
+        if fps <= 0:
+            return True
+        interval = 1.0 / fps
+        if timestamp + 0.002 < self._next_due:
+            return False
+        self._next_due += interval
+        if self._next_due <= timestamp:
+            self._next_due = timestamp + interval
+        return True
+
+    def wants_frame(self, timestamp: float) -> bool:
+        """True if a frame at `timestamp` would be recorded (lets callers skip work)."""
+        return self.enabled and not self._stop_event.is_set() and self._due(timestamp)
+
     def submit_frame(self, frame: np.ndarray, timestamp: float) -> None:
         """Non-blocking frame submission called from the camera capture thread."""
         if not self.enabled or self._stop_event.is_set():
+            return
+        if not self._due(timestamp):
             return
         try:
             self._queue.put_nowait((frame.copy(), timestamp))
         except queue.Full:
             # Drop frame rather than blocking live camera feed.
+            pass
+
+    def submit_jpeg(self, jpeg: bytes, timestamp: float) -> None:
+        """Queue a raw camera JPEG; decoding happens on the recorder thread.
+
+        The caller must already have checked `wants_frame(timestamp)`.
+        """
+        try:
+            self._queue.put_nowait((jpeg, timestamp))
+        except queue.Full:
             pass
 
     def get_status(self) -> dict[str, Any]:
@@ -135,7 +190,17 @@ class LoopRecorder:
                 ),
                 "segments_completed": self._segments_completed,
                 "error": self._last_error,
+                "encoder": self._codec_name or None,
+                "record_fps": self._get_record_fps() or None,
             }
+
+    def _pick_encoder(self) -> str:
+        pref = self._encoder_pref
+        if pref == "auto":
+            pref = HW_ENCODER if IS_LINUX else "libx264"
+        if pref == HW_ENCODER and (self._hw_failed or HW_ENCODER not in av.codecs_available):
+            return "libx264"
+        return pref
 
     def _open_segment(self, width: int, height: int, now_mono: float) -> None:
         even_w = width & ~1
@@ -150,18 +215,35 @@ class LoopRecorder:
             format="mp4",
             options={"movflags": "faststart"},
         )
-        stream = container.add_stream("libx264", rate=30)
-        stream.width = even_w
-        stream.height = even_h
-        stream.pix_fmt = "yuv420p"
-        stream.time_base = Fraction(1, 1000)
-        stream.codec_context.time_base = Fraction(1, 1000)
-        stream.options = {
-            "preset": "ultrafast",
-            "tune": "zerolatency",
-            "crf": "26",
-            "g": "60",
-        }
+        codec_name = self._pick_encoder()
+        try:
+            stream = container.add_stream(codec_name, rate=30)
+            stream.width = even_w
+            stream.height = even_h
+            stream.pix_fmt = "yuv420p"
+            stream.time_base = Fraction(1, 1000)
+            stream.codec_context.time_base = Fraction(1, 1000)
+            if codec_name == "libx264":
+                stream.options = {
+                    "preset": "ultrafast",
+                    "tune": "zerolatency",
+                    "crf": "26",
+                    "g": "60",
+                }
+            else:
+                stream.bit_rate = self._hw_bitrate
+                stream.options = {"g": "60"}
+        except Exception:
+            container.close()
+            paths[0].unlink(missing_ok=True)
+            if codec_name == HW_ENCODER:
+                self._hw_failed = True
+                logger.warning(
+                    "[%s] Hardware encoder unavailable; falling back to libx264",
+                    self.camera_id,
+                )
+            raise
+        self._codec_name = codec_name
 
         with self._lock:
             self._container = container
@@ -177,11 +259,12 @@ class LoopRecorder:
             self._last_error = None
 
         logger.info(
-            "[%s] Started recording segment %s (%dx%d)",
+            "[%s] Started recording segment %s (%dx%d, %s)",
             self.camera_id,
             paths[1].name,
             even_w,
             even_h,
+            codec_name,
         )
 
     def _write_thumbnail(self, frame: np.ndarray, thumb_path: Path) -> None:
@@ -331,7 +414,12 @@ class LoopRecorder:
             pts = self._last_pts + 1
         self._last_pts = pts
 
-        video_frame = av.VideoFrame.from_ndarray(frame, format="bgr24")
+        if IS_LINUX:
+            # OpenCV's NEON colour conversion is ~3x faster on a Pi than PyAV's bgr24 path.
+            yuv = cv2.cvtColor(np.ascontiguousarray(frame), cv2.COLOR_BGR2YUV_I420)
+            video_frame = av.VideoFrame.from_ndarray(yuv, format="yuv420p")
+        else:
+            video_frame = av.VideoFrame.from_ndarray(frame, format="bgr24")
         video_frame.pts = pts
         video_frame.time_base = Fraction(1, 1000)
 
@@ -367,11 +455,25 @@ class LoopRecorder:
 
                 frame, ts = item
                 try:
+                    if isinstance(frame, bytes):
+                        frame = cv2.imdecode(
+                            np.frombuffer(frame, dtype=np.uint8), cv2.IMREAD_COLOR
+                        )
+                        if frame is None:
+                            continue
+                        if self._prepare_frame is not None:
+                            frame = self._prepare_frame(frame, ts)
                     self._encode_frame(frame, ts)
                 except Exception as exc:
                     with self._lock:
                         self._last_error = f"Encode error: {exc}"
                     logger.exception("[%s] Encode error", self.camera_id)
+                    if self._codec_name == HW_ENCODER and not self._hw_failed:
+                        self._hw_failed = True
+                        logger.warning(
+                            "[%s] Hardware encoder failed; next segments use libx264",
+                            self.camera_id,
+                        )
                     self._close_segment(discard=True)
                     self._stop_event.wait(0.5)
         finally:

@@ -34,6 +34,15 @@ Whenever you update `docs/DOCUMENTATION.md`, keep the HTML copy in sync with:
 .\scripts\uninstall_autostart.ps1
 ```
 
+### Raspberry Pi / Linux (`linux-pi` branch)
+
+```bash
+cp scripts/linux/deploy.env.example scripts/linux/deploy.env   # set PI_HOST / PI_IP
+scripts/linux/deploy.sh    # from Git Bash: copies the server to the Pi, installs apt deps + systemd service
+```
+
+Runs as the `eyez` systemd service with settings in `~/eyez/eyez.env` on the Pi. Live view passes the camera MJPEG through untouched, and recordings use the Pi's hardware H.264 encoder. See *Raspberry Pi / Linux* in [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md).
+
 ### Manual Foreground Run
 
 ```powershell

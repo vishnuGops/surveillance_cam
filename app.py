@@ -85,10 +85,17 @@ def _build_mjpeg_response(
     camera: CameraStream,
     request: Request,
     shutdown_event: threading.Event,
+    max_fps: float = 0.0,
 ) -> StreamingResponse:
+    # Optional cap on frames sent per viewer. On the Pi, passthrough frames are the camera's
+    # own ~150-200 KB JPEGs, so 30 fps is ~40 Mbit/s per viewer: too much for its Wi-Fi.
+    min_interval = 1.0 / max_fps if max_fps > 0 else 0.0
+
     async def frame_generator() -> AsyncGenerator[bytes, None]:
         camera.add_viewer()
         last_frame_id = -1
+        loop = asyncio.get_running_loop()
+        last_sent = 0.0
         try:
             while not shutdown_event.is_set() and not camera.is_stopping:
                 if await request.is_disconnected():
@@ -100,6 +107,12 @@ def _build_mjpeg_response(
                     break
                 if jpeg is None or frame_id == last_frame_id:
                     continue
+                if min_interval:
+                    wait = min_interval - (loop.time() - last_sent)
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                        continue  # fetch the newest frame after the pause
+                    last_sent = loop.time()
                 last_frame_id = frame_id
                 yield (
                     b"--frame\r\n"
@@ -225,7 +238,9 @@ def create_app(
         camera = manager.get_camera(cam_id)
         if camera is None:
             raise HTTPException(status_code=404, detail=f"Camera '{cam_id}' not found")
-        return _build_mjpeg_response(camera, request, shutdown_event)
+        return _build_mjpeg_response(
+            camera, request, shutdown_event, max_fps=cfg.live_fps
+        )
 
     @app.get("/api/cameras/{cam_id}/snapshot")
     async def camera_snapshot(
@@ -400,7 +415,9 @@ def create_app(
         camera = manager.get_first_camera()
         if camera is None:
             raise HTTPException(status_code=503, detail="No cameras detected")
-        return _build_mjpeg_response(camera, request, shutdown_event)
+        return _build_mjpeg_response(
+            camera, request, shutdown_event, max_fps=cfg.live_fps
+        )
 
     @app.get("/snapshot")
     async def legacy_snapshot() -> Response:
@@ -440,7 +457,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--data-dir",
         default=str(defaults.data_dir),
-        help=r"Storage root directory (default: C:\SurveillanceData)",
+        help="Storage root directory (default: %(default)s)",
     )
     parser.add_argument(
         "--segment-seconds",

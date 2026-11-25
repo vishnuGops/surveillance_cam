@@ -7,12 +7,28 @@ import json
 import logging
 import os
 from pathlib import Path
+import sys
 import threading
 from typing import Any
 
 logger = logging.getLogger("surveillance.config")
 
-DEFAULT_DATA_DIR = Path(os.getenv("SURVEILLANCE_DATA_DIR", r"C:\SurveillanceData"))
+IS_LINUX = sys.platform.startswith("linux")
+
+# Windows keeps its original C:\SurveillanceData root; Linux (Raspberry Pi) defaults to a
+# folder in the service user's home and is normally pointed at a USB drive via the env var.
+_PLATFORM_DATA_DIR = (
+    Path.home() / "eyez-data" if IS_LINUX else Path(r"C:\SurveillanceData")
+)
+DEFAULT_DATA_DIR = Path(os.getenv("SURVEILLANCE_DATA_DIR", str(_PLATFORM_DATA_DIR)))
+
+# Capture pipelines:
+# - "decode": decode every frame, apply night vision + overlay, re-encode JPEG for live view
+#   (original behaviour, used on Windows).
+# - "passthrough": serve the camera's own MJPEG bytes for live view with no decode, and only
+#   decode the frames that are recorded, inside the recorder thread (Raspberry Pi default).
+VALID_PIPELINES = {"decode", "passthrough"}
+_DEFAULT_PIPELINE = "passthrough" if IS_LINUX else "decode"
 
 
 def _env_int(name: str, default: int) -> int:
@@ -35,6 +51,11 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_choice(name: str, default: str, choices: set[str]) -> str:
+    value = (os.getenv(name) or default).strip().lower()
+    return value if value in choices else default
+
+
 def _env_bool(name: str, default: bool) -> bool:
     value = os.getenv(name)
     if value is None:
@@ -54,6 +75,8 @@ class CameraConfig:
     width: int = 1280
     height: int = 720
     fps: int = 30
+    # Stable device path (Linux: /dev/v4l/by-id/...-video-index0). Empty = use `index`.
+    device: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -74,6 +97,7 @@ class CameraConfig:
             width=int(data.get("width", 1280)),
             height=int(data.get("height", 720)),
             fps=int(data.get("fps", 30)),
+            device=str(data.get("device") or ""),
         )
 
 
@@ -109,6 +133,37 @@ class AppSettings:
     )
     reconnect_delay: float = field(
         default_factory=lambda: _env_float("SURVEILLANCE_RECONNECT_DELAY", 2.0)
+    )
+    pipeline: str = field(
+        default_factory=lambda: _env_choice(
+            "SURVEILLANCE_PIPELINE", _DEFAULT_PIPELINE, VALID_PIPELINES
+        )
+    )
+    # Frames per second written to recordings (0 = every captured frame).
+    record_fps: float = field(
+        default_factory=lambda: _env_float("SURVEILLANCE_RECORD_FPS", 15.0 if IS_LINUX else 0.0)
+    )
+    # "auto" = h264_v4l2m2m (Pi hardware encoder) on Linux when available, else libx264.
+    video_encoder: str = field(
+        default_factory=lambda: os.getenv("SURVEILLANCE_ENCODER", "auto").strip()
+    )
+    # Target bitrate for the hardware encoder (libx264 keeps CRF 26).
+    hw_bitrate_kbps: int = field(
+        default_factory=lambda: _env_int("SURVEILLANCE_HW_BITRATE_KBPS", 1200)
+    )
+    # Max frames buffered per recorder. 60 raw 720p BGR frames is ~166 MB, too much for a Pi.
+    recorder_queue_frames: int = field(
+        default_factory=lambda: _env_int("SURVEILLANCE_RECORDER_QUEUE", 8 if IS_LINUX else 60)
+    )
+    # Software night vision: "full" (denoise + gamma + CLAHE) or "lite" (gamma LUT only).
+    night_vision_profile: str = field(
+        default_factory=lambda: os.getenv(
+            "SURVEILLANCE_NIGHT_VISION", "lite" if IS_LINUX else "full"
+        ).strip().lower()
+    )
+    # Max frames per second sent to each live viewer (0 = every frame).
+    live_fps: float = field(
+        default_factory=lambda: _env_float("SURVEILLANCE_LIVE_FPS", 10.0 if IS_LINUX else 0.0)
     )
 
 
@@ -197,20 +252,48 @@ class ConfigStore:
             existing = self.cameras.get(cam_id)
             if existing is not None:
                 return existing
-            cam = CameraConfig(
-                id=cam_id,
-                index=index,
-                name=default_name or f"Camera {index + 1}",
-                enabled=True,
-                recording=self.settings.auto_record_new_cameras,
-                show_timestamp=True,
-                width=self.settings.default_width,
-                height=self.settings.default_height,
-                fps=self.settings.default_fps,
-            )
-            self.cameras[cam_id] = cam
+            return self._create_camera_unlocked(cam_id, index, default_name)
+
+    def ensure_camera_device(
+        self, device: str, index: int, default_name: str | None = None
+    ) -> CameraConfig:
+        """Find or create a camera by its stable device path (Linux /dev/v4l/by-id).
+
+        New cameras get the lowest free `cam-N` id so ids stay short and recordings keep a
+        stable folder even if the kernel renumbers /dev/videoN after a replug or reboot.
+        """
+        with self._lock:
+            for cam in self.cameras.values():
+                if cam.device == device:
+                    if cam.index != index:
+                        cam.index = index
+                        self._save_unlocked()
+                    return cam
+            n = 0
+            while f"cam-{n}" in self.cameras:
+                n += 1
+            cam = self._create_camera_unlocked(f"cam-{n}", index, default_name)
+            cam.device = device
             self._save_unlocked()
             return cam
+
+    def _create_camera_unlocked(
+        self, cam_id: str, index: int, default_name: str | None
+    ) -> CameraConfig:
+        cam = CameraConfig(
+            id=cam_id,
+            index=index,
+            name=default_name or f"Camera {index + 1}",
+            enabled=True,
+            recording=self.settings.auto_record_new_cameras,
+            show_timestamp=True,
+            width=self.settings.default_width,
+            height=self.settings.default_height,
+            fps=self.settings.default_fps,
+        )
+        self.cameras[cam_id] = cam
+        self._save_unlocked()
+        return cam
 
     def get_camera(self, cam_id: str) -> CameraConfig | None:
         with self._lock:

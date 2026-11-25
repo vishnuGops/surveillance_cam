@@ -232,6 +232,32 @@ C:\SurveillanceData\
 | `SURVEILLANCE_FPS` | `30` | Default target capture FPS. |
 | `SURVEILLANCE_JPEG_QUALITY` | `80` | MJPEG frame compression quality (`10–100`). |
 | `SURVEILLANCE_MAX_CAMERAS` | `8` | Upper USB index bound for camera auto-discovery. |
+| `SURVEILLANCE_PIPELINE` | `decode` (Windows) / `passthrough` (Linux) | Capture pipeline; see *Raspberry Pi / Linux* below. |
+| `SURVEILLANCE_RECORD_FPS` | `0` (Windows) / `15` (Linux) | Frames per second written to recordings (`0` = every captured frame). |
+| `SURVEILLANCE_LIVE_FPS` | `0` (Windows) / `10` (Linux) | Max frames per second sent to each live viewer (`0` = every frame). |
+| `SURVEILLANCE_ENCODER` | `auto` | `auto` = `h264_v4l2m2m` (Pi hardware) on Linux when available, else `libx264`. |
+| `SURVEILLANCE_HW_BITRATE_KBPS` | `1200` | Hardware encoder target bitrate (libx264 keeps CRF 26). |
+| `SURVEILLANCE_RECORDER_QUEUE` | `60` (Windows) / `8` (Linux) | Max frames buffered per recorder before frames are dropped. |
+| `SURVEILLANCE_NIGHT_VISION` | `full` (Windows) / `lite` (Linux) | `full` = denoise + gamma + CLAHE; `lite` = gamma lookup only. |
+| `SURVEILLANCE_V4L2_CONTROLS` | `exposure_dynamic_framerate=0` | Linux only: comma-separated `v4l2-ctl -c` controls applied when a camera opens. |
+
+### Raspberry Pi / Linux (`linux-pi` branch)
+
+Tested on a Raspberry Pi 3B+ (Debian 13, Python 3.13) with a Logitech C922 and a NexiGo N60. Differences from Windows:
+
+- **Passthrough pipeline.** Live view serves each camera's own MJPEG bytes with no decode or re-encode (OpenCV `CAP_PROP_CONVERT_RGB=0`). Only frames due for recording are decoded, on the recorder thread, then get night vision and the burned-in timestamp. Live view therefore has **no** burned-in timestamp or night vision; recordings do. On a Pi 3B+, decoding plus re-encoding every 720p frame for live view costs more than the frame budget.
+- **Hardware H.264.** Recordings use the Pi's `h264_v4l2m2m` encoder through PyAV (bitrate-based), falling back to `libx264` automatically if it fails. Frames go through OpenCV's `BGR2YUV_I420` (NEON), about 3× faster than PyAV's `bgr24` conversion on the Pi.
+- **Stable camera identity.** Cameras are discovered and opened by `/dev/v4l/by-id/...-video-index0` (stored as `device` in `config.json`), so ids and names survive `/dev/videoN` renumbering. Friendly names come from sysfs.
+- **Low-light frame rate.** `exposure_dynamic_framerate=0` is applied on open; otherwise the C922 halves its frame rate in dim rooms.
+- **Service.** `scripts/linux/install.sh` installs apt packages (`python3-opencv`, `python3-av`, `python3-fastapi`, `python3-uvicorn`, `v4l-utils`; no pip) and writes a systemd unit (`Restart=always`, `MemoryMax=550M`, `RequiresMountsFor` the data folder). Settings live in `eyez.env` (from `scripts/linux/eyez.env.example`). `scripts/linux/deploy.sh` (Git Bash on Windows) copies the server files to the Pi and runs `install.sh`. The Windows tray launcher (`eyez_service.py`) and `.ps1` scripts are not used.
+
+```bash
+cp scripts/linux/deploy.env.example scripts/linux/deploy.env   # set PI_HOST / PI_IP
+scripts/linux/deploy.sh
+ssh -L 8000:127.0.0.1:8000 <pi>   # then open http://127.0.0.1:8000
+```
+
+Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two cameras at 1280×720): both live feeds at 30 fps captured, recordings at 7–9 fps of the 15 fps target (each recorded frame costs ~70 ms, mostly JPEG decode), ~2 of 4 cores, ~240 MB RSS, clips ~2.8–3 MB/min per camera. Live view at 10 fps is ~11 Mbit/s per watched camera. Startup takes ~25 s (Python imports).
 
 ---
 
@@ -264,6 +290,15 @@ C:\SurveillanceData\
 ---
 
 ## 9. Changelog
+
+### `v0.7.0-linux` — 2026-11-24 (`linux-pi` branch)
+- **Raspberry Pi / Linux support** (see *Raspberry Pi / Linux* in section 6). Windows behaviour is unchanged: every new setting defaults to the previous Windows behaviour off Linux.
+- **Passthrough capture pipeline (`camera.py`):** live view serves camera MJPEG bytes untouched; only frames due for recording are decoded, on the recorder thread (`LoopRecorder.submit_jpeg` + `prepare_frame` hook).
+- **Hardware H.264 (`recorder.py`):** `h264_v4l2m2m` via PyAV with automatic `libx264` fallback; OpenCV I420 conversion on Linux; configurable record FPS and queue size; recorder status reports `encoder` and `record_fps`.
+- **Device-path camera discovery (`camera.py`, `config.py`):** `/dev/v4l/by-id` discovery and `CameraConfig.device`; `ConfigStore.ensure_camera_device()` assigns the lowest free `cam-N`; `v4l2-ctl` controls on open.
+- **Live view frame cap (`app.py`):** `SURVEILLANCE_LIVE_FPS` limits frames per viewer (Pi default 10).
+- **Night vision `lite` profile (`night_vision.py`):** gamma lookup only, for CPUs where the full pipeline costs >100 ms per 720p frame.
+- **Linux deploy (`scripts/linux/`):** `install.sh`, `deploy.sh`, `eyez.env.example`, `deploy.env.example`; `.gitattributes` keeps `.sh` files LF.
 
 ### `v0.6.2` — 2026-11-24
 - **Recorded Video Hover Fix:** Set `pointer-events: none` on `.video-center-overlay` (keeping `pointer-events: auto` only on `#btn-center-action` while paused) so hovering anywhere on the recorded `<video controls>` surface reveals the native bottom scrub slider and icons.

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="doc-source-sha256" content="ea0517faedbc5d9890136652cb4bbaea5c0f293f1d3338a71a65772f2cd7c525" />
+    <meta name="doc-source-sha256" content="a812bad50c1ecfd0f0e7b9b5d84283b1a9b6cb485c3a4a27123c0aa0698a2e2f" />
     <title>EYEz — Project &amp; Architecture Documentation</title>
     <style>
       :root {
@@ -360,11 +360,13 @@
 <li><a href="#6-configuration-environment-variables-cli">6. Configuration, Environment Variables &amp; CLI</a><ul>
 <li><a href="#running-the-server">Running the Server</a></li>
 <li><a href="#environment-variables">Environment Variables</a></li>
+<li><a href="#raspberry-pi-linux-linux-pi-branch">Raspberry Pi / Linux (linux-pi branch)</a></li>
 </ul>
 </li>
 <li><a href="#7-web-dashboard-guide">7. Web Dashboard Guide</a></li>
 <li><a href="#8-keeping-docs-in-sync">8. Keeping Docs in Sync</a></li>
 <li><a href="#9-changelog">9. Changelog</a><ul>
+<li><a href="#v070-linux-2026-11-24-linux-pi-branch">v0.7.0-linux — 2026-11-24 (linux-pi branch)</a></li>
 <li><a href="#v062-2026-11-24">v0.6.2 — 2026-11-24</a></li>
 <li><a href="#v061-2026-11-24">v0.6.1 — 2026-11-24</a></li>
 <li><a href="#v060-2026-11-24">v0.6.0 — 2026-11-24</a></li>
@@ -385,7 +387,7 @@
 </nav>
         <div class="sync-meta">
           Synced from DOCUMENTATION.md<br />
-          SHA-256: ea0517faedbc
+          SHA-256: a812bad50c1e
         </div>
       </aside>
 
@@ -864,8 +866,62 @@
 <td><code>8</code></td>
 <td>Upper USB index bound for camera auto-discovery.</td>
 </tr>
+<tr>
+<td><code>SURVEILLANCE_PIPELINE</code></td>
+<td><code>decode</code> (Windows) / <code>passthrough</code> (Linux)</td>
+<td>Capture pipeline; see <em>Raspberry Pi / Linux</em> below.</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_RECORD_FPS</code></td>
+<td><code>0</code> (Windows) / <code>15</code> (Linux)</td>
+<td>Frames per second written to recordings (<code>0</code> = every captured frame).</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_LIVE_FPS</code></td>
+<td><code>0</code> (Windows) / <code>10</code> (Linux)</td>
+<td>Max frames per second sent to each live viewer (<code>0</code> = every frame).</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_ENCODER</code></td>
+<td><code>auto</code></td>
+<td><code>auto</code> = <code>h264_v4l2m2m</code> (Pi hardware) on Linux when available, else <code>libx264</code>.</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_HW_BITRATE_KBPS</code></td>
+<td><code>1200</code></td>
+<td>Hardware encoder target bitrate (libx264 keeps CRF 26).</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_RECORDER_QUEUE</code></td>
+<td><code>60</code> (Windows) / <code>8</code> (Linux)</td>
+<td>Max frames buffered per recorder before frames are dropped.</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_NIGHT_VISION</code></td>
+<td><code>full</code> (Windows) / <code>lite</code> (Linux)</td>
+<td><code>full</code> = denoise + gamma + CLAHE; <code>lite</code> = gamma lookup only.</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_V4L2_CONTROLS</code></td>
+<td><code>exposure_dynamic_framerate=0</code></td>
+<td>Linux only: comma-separated <code>v4l2-ctl -c</code> controls applied when a camera opens.</td>
+</tr>
 </tbody>
 </table>
+<h3 id="raspberry-pi-linux-linux-pi-branch">Raspberry Pi / Linux (<code>linux-pi</code> branch)</h3>
+<p>Tested on a Raspberry Pi 3B+ (Debian 13, Python 3.13) with a Logitech C922 and a NexiGo N60. Differences from Windows:</p>
+<ul>
+<li><strong>Passthrough pipeline.</strong> Live view serves each camera's own MJPEG bytes with no decode or re-encode (OpenCV <code>CAP_PROP_CONVERT_RGB=0</code>). Only frames due for recording are decoded, on the recorder thread, then get night vision and the burned-in timestamp. Live view therefore has <strong>no</strong> burned-in timestamp or night vision; recordings do. On a Pi 3B+, decoding plus re-encoding every 720p frame for live view costs more than the frame budget.</li>
+<li><strong>Hardware H.264.</strong> Recordings use the Pi's <code>h264_v4l2m2m</code> encoder through PyAV (bitrate-based), falling back to <code>libx264</code> automatically if it fails. Frames go through OpenCV's <code>BGR2YUV_I420</code> (NEON), about 3× faster than PyAV's <code>bgr24</code> conversion on the Pi.</li>
+<li><strong>Stable camera identity.</strong> Cameras are discovered and opened by <code>/dev/v4l/by-id/...-video-index0</code> (stored as <code>device</code> in <code>config.json</code>), so ids and names survive <code>/dev/videoN</code> renumbering. Friendly names come from sysfs.</li>
+<li><strong>Low-light frame rate.</strong> <code>exposure_dynamic_framerate=0</code> is applied on open; otherwise the C922 halves its frame rate in dim rooms.</li>
+<li><strong>Service.</strong> <code>scripts/linux/install.sh</code> installs apt packages (<code>python3-opencv</code>, <code>python3-av</code>, <code>python3-fastapi</code>, <code>python3-uvicorn</code>, <code>v4l-utils</code>; no pip) and writes a systemd unit (<code>Restart=always</code>, <code>MemoryMax=550M</code>, <code>RequiresMountsFor</code> the data folder). Settings live in <code>eyez.env</code> (from <code>scripts/linux/eyez.env.example</code>). <code>scripts/linux/deploy.sh</code> (Git Bash on Windows) copies the server files to the Pi and runs <code>install.sh</code>. The Windows tray launcher (<code>eyez_service.py</code>) and <code>.ps1</code> scripts are not used.</li>
+</ul>
+<pre><code class="language-bash">cp scripts/linux/deploy.env.example scripts/linux/deploy.env   # set PI_HOST / PI_IP
+scripts/linux/deploy.sh
+ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
+</code></pre>
+<p>Measured 2026-11-24 on a Pi 3B+ <strong>throttled to 600 MHz by under-voltage</strong> (two cameras at 1280×720): both live feeds at 30 fps captured, recordings at 7–9 fps of the 15 fps target (each recorded frame costs ~70 ms, mostly JPEG decode), ~2 of 4 cores, ~240 MB RSS, clips ~2.8–3 MB/min per camera. Live view at 10 fps is ~11 Mbit/s per watched camera. Startup takes ~25 s (Python imports).</p>
 <hr />
 <h2 id="7-web-dashboard-guide">7. Web Dashboard Guide</h2>
 <ol>
@@ -890,6 +946,16 @@
 </code></pre>
 <hr />
 <h2 id="9-changelog">9. Changelog</h2>
+<h3 id="v070-linux-2026-11-24-linux-pi-branch"><code>v0.7.0-linux</code> — 2026-11-24 (<code>linux-pi</code> branch)</h3>
+<ul>
+<li><strong>Raspberry Pi / Linux support</strong> (see <em>Raspberry Pi / Linux</em> in section 6). Windows behaviour is unchanged: every new setting defaults to the previous Windows behaviour off Linux.</li>
+<li><strong>Passthrough capture pipeline (<code>camera.py</code>):</strong> live view serves camera MJPEG bytes untouched; only frames due for recording are decoded, on the recorder thread (<code>LoopRecorder.submit_jpeg</code> + <code>prepare_frame</code> hook).</li>
+<li><strong>Hardware H.264 (<code>recorder.py</code>):</strong> <code>h264_v4l2m2m</code> via PyAV with automatic <code>libx264</code> fallback; OpenCV I420 conversion on Linux; configurable record FPS and queue size; recorder status reports <code>encoder</code> and <code>record_fps</code>.</li>
+<li><strong>Device-path camera discovery (<code>camera.py</code>, <code>config.py</code>):</strong> <code>/dev/v4l/by-id</code> discovery and <code>CameraConfig.device</code>; <code>ConfigStore.ensure_camera_device()</code> assigns the lowest free <code>cam-N</code>; <code>v4l2-ctl</code> controls on open.</li>
+<li><strong>Live view frame cap (<code>app.py</code>):</strong> <code>SURVEILLANCE_LIVE_FPS</code> limits frames per viewer (Pi default 10).</li>
+<li><strong>Night vision <code>lite</code> profile (<code>night_vision.py</code>):</strong> gamma lookup only, for CPUs where the full pipeline costs &gt;100 ms per 720p frame.</li>
+<li><strong>Linux deploy (<code>scripts/linux/</code>):</strong> <code>install.sh</code>, <code>deploy.sh</code>, <code>eyez.env.example</code>, <code>deploy.env.example</code>; <code>.gitattributes</code> keeps <code>.sh</code> files LF.</li>
+</ul>
 <h3 id="v062-2026-11-24"><code>v0.6.2</code> — 2026-11-24</h3>
 <ul>
 <li><strong>Recorded Video Hover Fix:</strong> Set <code>pointer-events: none</code> on <code>.video-center-overlay</code> (keeping <code>pointer-events: auto</code> only on <code>#btn-center-action</code> while paused) so hovering anywhere on the recorded <code>&lt;video controls&gt;</code> surface reveals the native bottom scrub slider and icons.</li>
