@@ -170,7 +170,7 @@ C:\SurveillanceData\
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/api/recordings` | Lists finalized clips (newest first). Query params: `camera_id`, `date` (`YYYY-MM-DD`), `starred_only` (`bool`). |
+| `GET` | `/api/recordings` | Lists finalized clips (newest first, paginated). Query params: `camera_id`, `date` (`YYYY-MM-DD`), `starred_only` (`bool`), `page` (`int`, default `1`), `page_size` (`int`, default `25`), `selected_id`, `refresh` (`bool`). |
 | `GET` | `/api/recordings/media/{clip_id}` | Serves H.264 `.mp4` with HTTP `206 Partial Content` range support. Pass `?download=1` for attachment download. |
 | `GET` | `/api/recordings/thumb/{clip_id}` | Serves the clip's JPEG preview thumbnail (`Cache-Control: max-age=3600`). |
 | `PATCH` | `/api/recordings/lock/{clip_id}` | Sets `{"locked": true | false}` to star/protect or unprotect a clip. |
@@ -269,9 +269,9 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
    - **FOCUS view:** Expands the selected camera full-width with a top command strip (`← BACK TO GRID` + channel switcher pills) while pausing hidden camera streams to save bandwidth.
    - Card controls (**● REC / REC OFF**, **NV:AUTO/ON/OFF**, **SNAP**, **RENAME**, **FULL**) remain visible in both Grid and Focus views; timestamps are always burned into the bottom-left of every feed and recording. Toggling recording off immediately archives the current loop into **Recordings**.
 3. **Recordings Tab:**
-   - Filter clips by **Camera**, **Date**, or **★ LOCKED ONLY**.
-   - Use per-clip checkboxes (with **Shift+Click** range selection), **SELECT ALL**, and the trash **Delete** icon to purge multiple unlocked recordings at once (starred/locked clips remain protected).
-   - Select any clip to load it paused, then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, `0.5× / 1× / 2× / 4×` speed pills, **PREV / NEXT** loop navigation, **STAR / LOCK** protection, **DOWNLOAD**, and **DELETE**.
+   - Filter clips by **Camera**, **Date**, or **★ LOCKED ONLY**, and browse the archive 25 clips per page using the bottom **← PREV / NEXT →** pagination bar.
+   - Use per-clip checkboxes (with **Shift+Click** range selection), **SELECT ALL** (scoped to the current page), and the trash **Delete** icon to purge multiple unlocked recordings at once (starred/locked clips remain protected).
+   - Select any clip to load it paused, then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, `0.5× / 1× / 2× / 4×` speed pills, **PREV / NEXT** loop navigation (stepping seamlessly across page boundaries), **STAR / LOCK** protection, **DOWNLOAD**, and **DELETE**.
 
 ---
 
@@ -290,6 +290,10 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
 ---
 
 ## 9. Changelog
+
+### `v0.7.1` — 2026-12-01
+- **Server-Side Recordings Pagination (`storage.py`, `app.py`, `static/`):** Paginated `GET /api/recordings` (`page`, `page_size=25`, `selected_id`) with clamped page bounds, full filtered `total_count`/`total_bytes`, `recording_cameras`, and `selected_clip` reconciliation for externally purged clips. Added a `← PREV / PAGE XX / YY / NEXT →` footer bar, active playback preservation across page turns, cross-page theater `PREV / NEXT` stepping, request-sequence/paging guards, vanished date-filter recovery, and page-scoped bulk selection.
+- **Mobile Recordings Scroll Fix (`static/styles.css`):** Disabled nested `.clip-list` scroll containment (`overflow-y: visible; overscroll-behavior: auto; scrollbar-gutter: auto; min-block-size: 0;`) inside `@container shell (max-width: 1020px)` so touch scrolling over clip rows scrolls the page cleanly on mobile browsers.
 
 ### `v0.7.0-linux` — 2026-11-24 (`linux-pi` branch)
 - **Raspberry Pi / Linux support** (see *Raspberry Pi / Linux* in section 6). Windows behaviour is unchanged: every new setting defaults to the previous Windows behaviour off Linux.

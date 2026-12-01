@@ -354,10 +354,7 @@ body {
     color 130ms ease, transform 80ms ease;
 }
 
-.btn:hover,
-.chip-btn:hover,
-.seg-btn:hover,
-.icon-btn:hover {
+:is(.btn, .chip-btn, .seg-btn, .icon-btn):not(:disabled):hover {
   background: var(--surface-3);
   border-color: var(--accent-border);
   color: #fff;
@@ -1404,6 +1401,26 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.clip-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.42rem 0.55rem;
+  background: var(--well);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  flex-shrink: 0;
+}
+
+.clip-page-status {
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--accent-bright);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------------- EMPTY STATES ---------------- */
 .empty-state {
   background: var(--surface);
@@ -1610,6 +1627,13 @@ body {
 
   .clip-library {
     max-block-size: none;
+  }
+
+  .clip-list {
+    overflow-y: visible;
+    overscroll-behavior: auto;
+    scrollbar-gutter: auto;
+    min-block-size: 0;
   }
 }
 

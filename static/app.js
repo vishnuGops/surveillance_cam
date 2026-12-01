@@ -1,4 +1,6 @@
 (() => {
+  const RECORDINGS_PAGE_SIZE = 25;
+
   // ---------------- STATE ----------------
   const state = {
     activeTab: "cameras", // "cameras" | "recordings"
@@ -9,7 +11,18 @@
     settings: null,
     recordings: [],
     dates: [],
+    recordingCameras: [],
     selectedClipId: null,
+    selectedClip: null,
+    pagination: {
+      page: 1,
+      pageSize: RECORDINGS_PAGE_SIZE,
+      totalCount: 0,
+      totalPages: 1,
+      totalBytes: 0,
+      hasPrev: false,
+      hasNext: false,
+    },
     checkedClipIds: new Set(),
     lastCheckedIndex: null,
     filters: {
@@ -25,6 +38,8 @@
     streamReconnectTimers: new Map(),
     streamBackoffMs: new Map(),
     isFetchingCameras: false,
+    recordingsReqSeq: 0,
+    isPaging: false,
   };
 
   // ---------------- DOM ----------------
@@ -76,8 +91,13 @@
   const btnDeleteSelected = document.getElementById("btn-delete-selected");
   const clipCountLabel = document.getElementById("clip-count-label");
   const clipStorageLabel = document.getElementById("clip-storage-label");
+  const clipLibrary = document.querySelector(".clip-library");
   const clipList = document.getElementById("clip-list");
   const recordingsEmpty = document.getElementById("recordings-empty");
+  const clipPagination = document.getElementById("clip-pagination");
+  const btnPagePrev = document.getElementById("btn-page-prev");
+  const btnPageNext = document.getElementById("btn-page-next");
+  const clipPageLabel = document.getElementById("clip-page-label");
 
   const dialogStorage = document.getElementById("dialog-storage");
   const btnCloseStorage = document.getElementById("btn-close-storage");
@@ -668,6 +688,11 @@
   function populateCameraFilterOptions() {
     const known = new Map();
     state.cameras.forEach((c) => known.set(c.id, c.name));
+    state.recordingCameras.forEach((c) => {
+      if (!known.has(c.id)) {
+        known.set(c.id, c.name || c.id);
+      }
+    });
     state.recordings.forEach((r) => {
       if (!known.has(r.camera_id)) {
         known.set(r.camera_id, r.camera_name || r.camera_id);
@@ -814,8 +839,18 @@
     syncPlayerOverlay();
   });
 
-  function selectClip(clipId) {
-    const clip = state.recordings.find((r) => r.id === clipId);
+  function selectClip(clipOrId) {
+    let clip = null;
+    if (clipOrId && typeof clipOrId === "object") {
+      clip = clipOrId;
+    } else if (clipOrId) {
+      clip =
+        state.recordings.find((r) => r.id === clipOrId) ||
+        (state.selectedClip && state.selectedClip.id === clipOrId
+          ? state.selectedClip
+          : null);
+    }
+    state.selectedClip = clip;
     state.selectedClipId = clip ? clip.id : null;
     playerBuffering = false;
 
@@ -876,8 +911,14 @@
       : "Delete this recording";
 
     const idx = state.recordings.findIndex((r) => r.id === clip.id);
-    btnPrevClip.disabled = idx <= 0;
-    btnNextClip.disabled = idx < 0 || idx >= state.recordings.length - 1;
+    if (idx >= 0) {
+      btnPrevClip.disabled = idx === 0 && !state.pagination.hasPrev;
+      btnNextClip.disabled =
+        idx === state.recordings.length - 1 && !state.pagination.hasNext;
+    } else {
+      btnPrevClip.disabled = true;
+      btnNextClip.disabled = true;
+    }
   }
 
   function getDeletableClips() {
@@ -923,11 +964,27 @@
 
   function renderRecordingsList() {
     const recs = state.recordings;
-    const totalBytes = recs.reduce((acc, r) => acc + (r.size_bytes || 0), 0);
+    const { page, pageSize, totalCount, totalPages, totalBytes, hasPrev, hasNext } =
+      state.pagination;
 
-    clipCountLabel.textContent = `${recs.length} CLIP${recs.length === 1 ? "" : "S"}`;
+    if (totalCount === 0 || recs.length === 0) {
+      clipCountLabel.textContent = "0 CLIPS";
+    } else if (totalPages > 1) {
+      const startNum = (page - 1) * pageSize + 1;
+      const endNum = startNum + recs.length - 1;
+      clipCountLabel.textContent = `${startNum}–${endNum} OF ${totalCount} CLIPS`;
+    } else {
+      clipCountLabel.textContent = `${totalCount} CLIP${totalCount === 1 ? "" : "S"}`;
+    }
     clipStorageLabel.textContent = formatBytes(totalBytes);
-    recordingsEmpty.hidden = recs.length > 0;
+    recordingsEmpty.hidden = totalCount > 0;
+
+    clipPagination.hidden = totalPages <= 1;
+    clipPageLabel.textContent = `PAGE ${String(page).padStart(2, "0")} / ${String(
+      totalPages
+    ).padStart(2, "0")}`;
+    btnPagePrev.disabled = !hasPrev;
+    btnPageNext.disabled = !hasNext;
 
     const currentDate = filterDate.value;
     filterDate.innerHTML = `<option value="">ALL DATES</option>`;
@@ -1030,12 +1087,13 @@
 
     syncBulkSelectionUi();
 
-    if (recs.length === 0) {
-      selectClip(null);
-    } else if (state.selectedClipId) {
-      const existing = recs.find((r) => r.id === state.selectedClipId);
-      if (existing) {
-        updatePlayerHeader(existing);
+    if (state.selectedClipId) {
+      const onPage = recs.find((r) => r.id === state.selectedClipId);
+      if (onPage) {
+        state.selectedClip = onPage;
+      }
+      if (state.selectedClip) {
+        updatePlayerHeader(state.selectedClip);
       } else {
         selectClip(null);
       }
@@ -1054,20 +1112,79 @@
     });
   });
 
-  btnPrevClip.addEventListener("click", () => {
-    const idx = state.recordings.findIndex((r) => r.id === state.selectedClipId);
-    if (idx > 0) selectClip(state.recordings[idx - 1].id);
+  async function goToRecordingsPage(
+    targetPage,
+    { selectEdge = null, scrollList = true } = {}
+  ) {
+    if (state.isPaging) return;
+    state.isPaging = true;
+    try {
+      const res = await fetchRecordings({
+        page: Math.max(1, targetPage),
+        clearCheckedOnSuccess: true,
+      });
+      if (!res.ok) return;
+      if (selectEdge === "first" && state.recordings.length > 0) {
+        selectClip(state.recordings[0]);
+      } else if (selectEdge === "last" && state.recordings.length > 0) {
+        selectClip(state.recordings[state.recordings.length - 1]);
+      }
+      if (scrollList) {
+        clipList.scrollTop = 0;
+        if (
+          clipLibrary &&
+          getComputedStyle(clipList).overflowY === "visible" &&
+          clipLibrary.getBoundingClientRect().top < 0
+        ) {
+          clipLibrary.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }
+    } finally {
+      state.isPaging = false;
+    }
+  }
+
+  btnPagePrev.addEventListener("click", () => {
+    if (state.pagination.hasPrev) {
+      goToRecordingsPage(state.pagination.page - 1);
+    }
   });
 
-  btnNextClip.addEventListener("click", () => {
+  btnPageNext.addEventListener("click", () => {
+    if (state.pagination.hasNext) {
+      goToRecordingsPage(state.pagination.page + 1);
+    }
+  });
+
+  btnPrevClip.addEventListener("click", async () => {
+    const idx = state.recordings.findIndex((r) => r.id === state.selectedClipId);
+    if (idx > 0) {
+      selectClip(state.recordings[idx - 1]);
+    } else if (idx === 0 && state.pagination.hasPrev) {
+      await goToRecordingsPage(state.pagination.page - 1, {
+        selectEdge: "last",
+        scrollList: false,
+      });
+    }
+  });
+
+  btnNextClip.addEventListener("click", async () => {
     const idx = state.recordings.findIndex((r) => r.id === state.selectedClipId);
     if (idx >= 0 && idx < state.recordings.length - 1) {
-      selectClip(state.recordings[idx + 1].id);
+      selectClip(state.recordings[idx + 1]);
+    } else if (
+      idx === state.recordings.length - 1 &&
+      state.pagination.hasNext
+    ) {
+      await goToRecordingsPage(state.pagination.page + 1, {
+        selectEdge: "first",
+        scrollList: false,
+      });
     }
   });
 
   btnToggleStar.addEventListener("click", async () => {
-    const clip = state.recordings.find((r) => r.id === state.selectedClipId);
+    const clip = state.selectedClip;
     if (!clip) return;
     try {
       const data = await apiJson(
@@ -1078,14 +1195,15 @@
         }
       );
       const updated = data.recording;
+      state.selectedClip = updated;
       const idx = state.recordings.findIndex((r) => r.id === clip.id);
       if (idx >= 0) state.recordings[idx] = updated;
-      renderRecordingsList();
       showToast(
         updated.locked
           ? "Clip locked // protected from purge"
           : "Clip lock removed"
       );
+      await fetchRecordings();
       fetchCameras();
     } catch (err) {
       showToast(err.message);
@@ -1093,7 +1211,7 @@
   });
 
   btnDeleteClip.addEventListener("click", async () => {
-    const clip = state.recordings.find((r) => r.id === state.selectedClipId);
+    const clip = state.selectedClip;
     if (!clip || clip.locked) return;
     if (!window.confirm(`Delete recording ${clip.filename} from ${clip.camera_name}?`)) {
       return;
@@ -1113,19 +1231,19 @@
 
   filterCamera.addEventListener("change", () => {
     state.filters.cameraId = filterCamera.value;
-    fetchRecordings();
+    fetchRecordings({ page: 1, clearCheckedOnSuccess: true });
   });
 
   filterDate.addEventListener("change", () => {
     state.filters.date = filterDate.value;
-    fetchRecordings();
+    fetchRecordings({ page: 1, clearCheckedOnSuccess: true });
   });
 
   btnFilterStarred.addEventListener("click", () => {
     state.filters.starredOnly = !state.filters.starredOnly;
     btnFilterStarred.classList.toggle("is-active", state.filters.starredOnly);
     btnFilterStarred.setAttribute("aria-pressed", String(state.filters.starredOnly));
-    fetchRecordings();
+    fetchRecordings({ page: 1, clearCheckedOnSuccess: true });
   });
 
   btnRefreshRecordings.addEventListener("click", () => {
@@ -1216,6 +1334,9 @@
       state.storage = data.storage;
       renderStorageHud();
       renderCameras();
+      if (state.activeTab === "recordings") {
+        fetchRecordings();
+      }
       dialogStorage.close();
       showToast("Vault retention policy updated");
     } catch (err) {
@@ -1297,21 +1418,88 @@
     }
   }
 
-  async function fetchRecordings({ forceRefresh = false } = {}) {
+  async function fetchRecordings({
+    page = state.pagination.page,
+    forceRefresh = false,
+    clearCheckedOnSuccess = false,
+  } = {}) {
+    const reqId = ++state.recordingsReqSeq;
+    const requestedSelectedId = state.selectedClipId;
     const params = new URLSearchParams();
     if (state.filters.cameraId) params.set("camera_id", state.filters.cameraId);
     if (state.filters.date) params.set("date", state.filters.date);
     if (state.filters.starredOnly) params.set("starred_only", "true");
+    if (requestedSelectedId) params.set("selected_id", requestedSelectedId);
+    params.set("page", String(Math.max(1, page)));
+    params.set("page_size", String(RECORDINGS_PAGE_SIZE));
     if (forceRefresh) params.set("refresh", "1");
     try {
       const data = await apiJson(`/api/recordings?${params.toString()}`);
+      if (reqId !== state.recordingsReqSeq) {
+        return { ok: false, superseded: true };
+      }
+      const dates = data.dates || [];
+      if (state.filters.date && !dates.includes(state.filters.date)) {
+        state.filters.date = "";
+        filterDate.value = "";
+        return fetchRecordings({
+          page: 1,
+          clearCheckedOnSuccess: true,
+        });
+      }
+      if (clearCheckedOnSuccess) {
+        state.checkedClipIds.clear();
+        state.lastCheckedIndex = null;
+      }
       state.recordings = data.recordings || [];
-      state.dates = data.dates || [];
+      state.dates = dates;
+      state.recordingCameras = data.recording_cameras || [];
       state.storage = data.storage || state.storage;
+      const p = data.pagination;
+      if (p) {
+        state.pagination = {
+          page: p.page,
+          pageSize: p.page_size,
+          totalCount: p.total_count,
+          totalPages: p.total_pages,
+          totalBytes: p.total_bytes,
+          hasPrev: Boolean(p.has_prev),
+          hasNext: Boolean(p.has_next),
+        };
+      } else {
+        const totalBytes = state.recordings.reduce(
+          (acc, r) => acc + (r.size_bytes || 0),
+          0
+        );
+        state.pagination = {
+          page: 1,
+          pageSize: RECORDINGS_PAGE_SIZE,
+          totalCount: state.recordings.length,
+          totalPages: 1,
+          totalBytes,
+          hasPrev: false,
+          hasNext: false,
+        };
+      }
+      if (
+        requestedSelectedId &&
+        state.selectedClipId === requestedSelectedId &&
+        Object.prototype.hasOwnProperty.call(data, "selected_clip")
+      ) {
+        if (!data.selected_clip) {
+          selectClip(null);
+        } else {
+          state.selectedClip = data.selected_clip;
+        }
+      }
       renderStorageHud();
       renderRecordingsList();
+      return { ok: true };
     } catch (err) {
-      showToast(err.message || "Failed loading archive");
+      if (reqId === state.recordingsReqSeq) {
+        showToast(err.message || "Failed loading archive");
+      }
+      return { ok: false };
     }
   }
 

@@ -272,6 +272,9 @@ def create_app(
         camera_id: str | None = Query(default=None),
         date: str | None = Query(default=None),
         starred_only: bool = Query(default=False),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=25, ge=1, le=100),
+        selected_id: str | None = Query(default=None),
         refresh: bool = Query(default=False),
     ) -> dict:
         return await asyncio.to_thread(
@@ -279,6 +282,9 @@ def create_app(
             camera_id=camera_id or None,
             date=date or None,
             starred_only=starred_only,
+            page=page,
+            page_size=page_size,
+            selected_id=selected_id or None,
             max_storage_gb=cfg.max_storage_gb,
             max_retention_days=cfg.max_retention_days,
             force_refresh=refresh,

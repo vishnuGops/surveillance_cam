@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>EYEz // Tactical Surveillance Matrix</title>
-    <link rel="stylesheet" href="/static/styles.css?v=0.6.2" />
+    <link rel="stylesheet" href="/static/styles.css?v=0.7.1" />
   </head>
   <body>
     <div class="app-shell">
@@ -312,6 +312,33 @@
               <div class="empty-state compact" id="recordings-empty" hidden>
                 <p>NO RECORDED LOOPS MATCH CURRENT FILTERS.</p>
               </div>
+
+              <nav
+                class="clip-pagination"
+                id="clip-pagination"
+                aria-label="Recordings pagination"
+                hidden
+              >
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  id="btn-page-prev"
+                  disabled
+                >
+                  ← PREV
+                </button>
+                <span class="clip-page-status" id="clip-page-label">
+                  PAGE 01 / 01
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  id="btn-page-next"
+                  disabled
+                >
+                  NEXT →
+                </button>
+              </nav>
             </aside>
           </div>
         </section>
@@ -411,6 +438,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=0.6.2" defer></script>
+    <script src="/static/app.js?v=0.7.1" defer></script>
   </body>
 </html>

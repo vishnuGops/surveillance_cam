@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import shutil
@@ -240,13 +241,27 @@ class StorageManager:
         camera_id: str | None = None,
         date: str | None = None,
         starred_only: bool = False,
+        page: int = 1,
+        page_size: int = 25,
+        selected_id: str | None = None,
         max_storage_gb: float,
         max_retention_days: int,
         force_refresh: bool = False,
     ) -> dict[str, Any]:
-        """Return filtered recordings, available dates, and storage stats in one pass."""
+        """Return paginated filtered recordings, available dates, and storage stats in one pass."""
         with self._lock:
             all_clips = self._get_all_recordings_unlocked(force_refresh=force_refresh)
+            cam_names: dict[str, str] = {}
+            selected_clip: dict[str, Any] | None = None
+            for rec in all_clips:
+                cid = rec["camera_id"]
+                if cid not in cam_names:
+                    cam_names[cid] = rec["camera_name"] or cid
+                if selected_id and selected_clip is None and rec["id"] == selected_id:
+                    selected_clip = dict(rec)
+            recording_cameras = [
+                {"id": cid, "name": cam_names[cid]} for cid in sorted(cam_names)
+            ]
             dates = sorted(
                 {
                     rec["date"]
@@ -256,11 +271,24 @@ class StorageManager:
                 reverse=True,
             )
             filtered = [
-                dict(rec)
+                rec
                 for rec in all_clips
                 if (not camera_id or rec["camera_id"] == camera_id)
                 and (not date or rec["date"] == date)
                 and (not starred_only or rec["locked"])
+            ]
+            safe_page_size = max(1, int(page_size))
+            total_count = len(filtered)
+            total_bytes = sum(rec["size_bytes"] for rec in filtered)
+            total_pages = (
+                max(1, math.ceil(total_count / safe_page_size))
+                if total_count > 0
+                else 1
+            )
+            safe_page = min(max(1, int(page)), total_pages)
+            offset = (safe_page - 1) * safe_page_size
+            page_items = [
+                dict(rec) for rec in filtered[offset : offset + safe_page_size]
             ]
             stats = self._compute_stats_unlocked(
                 all_clips,
@@ -268,8 +296,19 @@ class StorageManager:
                 max_retention_days=max_retention_days,
             )
             return {
-                "recordings": filtered,
+                "recordings": page_items,
                 "dates": dates,
+                "recording_cameras": recording_cameras,
+                "selected_clip": selected_clip,
+                "pagination": {
+                    "page": safe_page,
+                    "page_size": safe_page_size,
+                    "total_count": total_count,
+                    "total_pages": total_pages,
+                    "total_bytes": total_bytes,
+                    "has_prev": safe_page > 1,
+                    "has_next": safe_page < total_pages,
+                },
                 "storage": stats,
             }
 

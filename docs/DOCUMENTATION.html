@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="doc-source-sha256" content="a812bad50c1ecfd0f0e7b9b5d84283b1a9b6cb485c3a4a27123c0aa0698a2e2f" />
+    <meta name="doc-source-sha256" content="69966f7ca9e99701c65741ebf70457552064e2ea8a22eafd67114d1b270cf57f" />
     <title>EYEz — Project &amp; Architecture Documentation</title>
     <style>
       :root {
@@ -366,6 +366,7 @@
 <li><a href="#7-web-dashboard-guide">7. Web Dashboard Guide</a></li>
 <li><a href="#8-keeping-docs-in-sync">8. Keeping Docs in Sync</a></li>
 <li><a href="#9-changelog">9. Changelog</a><ul>
+<li><a href="#v071-2026-12-01">v0.7.1 — 2026-12-01</a></li>
 <li><a href="#v070-linux-2026-11-24-linux-pi-branch">v0.7.0-linux — 2026-11-24 (linux-pi branch)</a></li>
 <li><a href="#v062-2026-11-24">v0.6.2 — 2026-11-24</a></li>
 <li><a href="#v061-2026-11-24">v0.6.1 — 2026-11-24</a></li>
@@ -387,7 +388,7 @@
 </nav>
         <div class="sync-meta">
           Synced from DOCUMENTATION.md<br />
-          SHA-256: a812bad50c1e
+          SHA-256: 69966f7ca9e9
         </div>
       </aside>
 
@@ -695,7 +696,7 @@
 <tr>
 <td><code>GET</code></td>
 <td><code>/api/recordings</code></td>
-<td>Lists finalized clips (newest first). Query params: <code>camera_id</code>, <code>date</code> (<code>YYYY-MM-DD</code>), <code>starred_only</code> (<code>bool</code>).</td>
+<td>Lists finalized clips (newest first, paginated). Query params: <code>camera_id</code>, <code>date</code> (<code>YYYY-MM-DD</code>), <code>starred_only</code> (<code>bool</code>), <code>page</code> (<code>int</code>, default <code>1</code>), <code>page_size</code> (<code>int</code>, default <code>25</code>), <code>selected_id</code>, <code>refresh</code> (<code>bool</code>).</td>
 </tr>
 <tr>
 <td><code>GET</code></td>
@@ -931,9 +932,9 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
    - <strong>FOCUS view:</strong> Expands the selected camera full-width with a top command strip (<code>← BACK TO GRID</code> + channel switcher pills) while pausing hidden camera streams to save bandwidth.
    - Card controls (<strong>● REC / REC OFF</strong>, <strong>NV:AUTO/ON/OFF</strong>, <strong>SNAP</strong>, <strong>RENAME</strong>, <strong>FULL</strong>) remain visible in both Grid and Focus views; timestamps are always burned into the bottom-left of every feed and recording. Toggling recording off immediately archives the current loop into <strong>Recordings</strong>.</li>
 <li><strong>Recordings Tab:</strong>
-   - Filter clips by <strong>Camera</strong>, <strong>Date</strong>, or <strong>★ LOCKED ONLY</strong>.
-   - Use per-clip checkboxes (with <strong>Shift+Click</strong> range selection), <strong>SELECT ALL</strong>, and the trash <strong>Delete</strong> icon to purge multiple unlocked recordings at once (starred/locked clips remain protected).
-   - Select any clip to load it paused, then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, <code>0.5× / 1× / 2× / 4×</code> speed pills, <strong>PREV / NEXT</strong> loop navigation, <strong>STAR / LOCK</strong> protection, <strong>DOWNLOAD</strong>, and <strong>DELETE</strong>.</li>
+   - Filter clips by <strong>Camera</strong>, <strong>Date</strong>, or <strong>★ LOCKED ONLY</strong>, and browse the archive 25 clips per page using the bottom <strong>← PREV / NEXT →</strong> pagination bar.
+   - Use per-clip checkboxes (with <strong>Shift+Click</strong> range selection), <strong>SELECT ALL</strong> (scoped to the current page), and the trash <strong>Delete</strong> icon to purge multiple unlocked recordings at once (starred/locked clips remain protected).
+   - Select any clip to load it paused, then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, <code>0.5× / 1× / 2× / 4×</code> speed pills, <strong>PREV / NEXT</strong> loop navigation (stepping seamlessly across page boundaries), <strong>STAR / LOCK</strong> protection, <strong>DOWNLOAD</strong>, and <strong>DELETE</strong>.</li>
 </ol>
 <hr />
 <h2 id="8-keeping-docs-in-sync">8. Keeping Docs in Sync</h2>
@@ -946,6 +947,11 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
 </code></pre>
 <hr />
 <h2 id="9-changelog">9. Changelog</h2>
+<h3 id="v071-2026-12-01"><code>v0.7.1</code> — 2026-12-01</h3>
+<ul>
+<li><strong>Server-Side Recordings Pagination (<code>storage.py</code>, <code>app.py</code>, <code>static/</code>):</strong> Paginated <code>GET /api/recordings</code> (<code>page</code>, <code>page_size=25</code>, <code>selected_id</code>) with clamped page bounds, full filtered <code>total_count</code>/<code>total_bytes</code>, <code>recording_cameras</code>, and <code>selected_clip</code> reconciliation for externally purged clips. Added a <code>← PREV / PAGE XX / YY / NEXT →</code> footer bar, active playback preservation across page turns, cross-page theater <code>PREV / NEXT</code> stepping, request-sequence/paging guards, vanished date-filter recovery, and page-scoped bulk selection.</li>
+<li><strong>Mobile Recordings Scroll Fix (<code>static/styles.css</code>):</strong> Disabled nested <code>.clip-list</code> scroll containment (<code>overflow-y: visible; overscroll-behavior: auto; scrollbar-gutter: auto; min-block-size: 0;</code>) inside <code>@container shell (max-width: 1020px)</code> so touch scrolling over clip rows scrolls the page cleanly on mobile browsers.</li>
+</ul>
 <h3 id="v070-linux-2026-11-24-linux-pi-branch"><code>v0.7.0-linux</code> — 2026-11-24 (<code>linux-pi</code> branch)</h3>
 <ul>
 <li><strong>Raspberry Pi / Linux support</strong> (see <em>Raspberry Pi / Linux</em> in section 6). Windows behaviour is unchanged: every new setting defaults to the previous Windows behaviour off Linux.</li>
