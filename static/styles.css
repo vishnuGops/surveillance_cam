@@ -931,6 +931,7 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   overflow: clip;
+  scroll-margin-block-start: 0.75rem;
 }
 
 .theater-stage {

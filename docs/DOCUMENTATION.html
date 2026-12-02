@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="doc-source-sha256" content="69966f7ca9e99701c65741ebf70457552064e2ea8a22eafd67114d1b270cf57f" />
+    <meta name="doc-source-sha256" content="d1b5c3b3f36d2c9a6fbb2892c700e5632c2ff2dd65a9739ebf8932a8137a6daa" />
     <title>EYEz — Project &amp; Architecture Documentation</title>
     <style>
       :root {
@@ -366,6 +366,7 @@
 <li><a href="#7-web-dashboard-guide">7. Web Dashboard Guide</a></li>
 <li><a href="#8-keeping-docs-in-sync">8. Keeping Docs in Sync</a></li>
 <li><a href="#9-changelog">9. Changelog</a><ul>
+<li><a href="#v072-2026-12-01">v0.7.2 — 2026-12-01</a></li>
 <li><a href="#v071-2026-12-01">v0.7.1 — 2026-12-01</a></li>
 <li><a href="#v070-linux-2026-11-24-linux-pi-branch">v0.7.0-linux — 2026-11-24 (linux-pi branch)</a></li>
 <li><a href="#v062-2026-11-24">v0.6.2 — 2026-11-24</a></li>
@@ -388,7 +389,7 @@
 </nav>
         <div class="sync-meta">
           Synced from DOCUMENTATION.md<br />
-          SHA-256: 69966f7ca9e9
+          SHA-256: d1b5c3b3f36d
         </div>
       </aside>
 
@@ -934,7 +935,7 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
 <li><strong>Recordings Tab:</strong>
    - Filter clips by <strong>Camera</strong>, <strong>Date</strong>, or <strong>★ LOCKED ONLY</strong>, and browse the archive 25 clips per page using the bottom <strong>← PREV / NEXT →</strong> pagination bar.
    - Use per-clip checkboxes (with <strong>Shift+Click</strong> range selection), <strong>SELECT ALL</strong> (scoped to the current page), and the trash <strong>Delete</strong> icon to purge multiple unlocked recordings at once (starred/locked clips remain protected).
-   - Select any clip to load it paused, then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, <code>0.5× / 1× / 2× / 4×</code> speed pills, <strong>PREV / NEXT</strong> loop navigation (stepping seamlessly across page boundaries), <strong>STAR / LOCK</strong> protection, <strong>DOWNLOAD</strong>, and <strong>DELETE</strong>.</li>
+   - Select any clip to load it paused (automatically scrolling the video theater into view when scrolled down the list), then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, <code>0.5× / 1× / 2× / 4×</code> speed pills, <strong>PREV / NEXT</strong> loop navigation (stepping seamlessly across page boundaries), <strong>STAR / LOCK</strong> protection, <strong>DOWNLOAD</strong>, and <strong>DELETE</strong>.</li>
 </ol>
 <hr />
 <h2 id="8-keeping-docs-in-sync">8. Keeping Docs in Sync</h2>
@@ -947,6 +948,10 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
 </code></pre>
 <hr />
 <h2 id="9-changelog">9. Changelog</h2>
+<h3 id="v072-2026-12-01"><code>v0.7.2</code> — 2026-12-01</h3>
+<ul>
+<li><strong>Scroll to Video Preview on Recording Select (<code>static/app.js</code>, <code>static/styles.css</code>):</strong> Clicking any clip row in <code>#clip-list</code> now smoothly scrolls <code>.theater-card</code> into view (<code>scroll-margin-block-start: 0.75rem</code>, respecting <code>prefers-reduced-motion</code>) whenever the video preview is off-screen, while keeping desktop layout steady when the player is already fully visible.</li>
+</ul>
 <h3 id="v071-2026-12-01"><code>v0.7.1</code> — 2026-12-01</h3>
 <ul>
 <li><strong>Server-Side Recordings Pagination (<code>storage.py</code>, <code>app.py</code>, <code>static/</code>):</strong> Paginated <code>GET /api/recordings</code> (<code>page</code>, <code>page_size=25</code>, <code>selected_id</code>) with clamped page bounds, full filtered <code>total_count</code>/<code>total_bytes</code>, <code>recording_cameras</code>, and <code>selected_clip</code> reconciliation for externally purged clips. Added a <code>← PREV / PAGE XX / YY / NEXT →</code> footer bar, active playback preservation across page turns, cross-page theater <code>PREV / NEXT</code> stepping, request-sequence/paging guards, vanished date-filter recovery, and page-scoped bulk selection.</li>

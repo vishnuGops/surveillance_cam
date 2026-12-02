@@ -271,7 +271,7 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
 3. **Recordings Tab:**
    - Filter clips by **Camera**, **Date**, or **★ LOCKED ONLY**, and browse the archive 25 clips per page using the bottom **← PREV / NEXT →** pagination bar.
    - Use per-clip checkboxes (with **Shift+Click** range selection), **SELECT ALL** (scoped to the current page), and the trash **Delete** icon to purge multiple unlocked recordings at once (starred/locked clips remain protected).
-   - Select any clip to load it paused, then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, `0.5× / 1× / 2× / 4×` speed pills, **PREV / NEXT** loop navigation (stepping seamlessly across page boundaries), **STAR / LOCK** protection, **DOWNLOAD**, and **DELETE**.
+   - Select any clip to load it paused (automatically scrolling the video theater into view when scrolled down the list), then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, `0.5× / 1× / 2× / 4×` speed pills, **PREV / NEXT** loop navigation (stepping seamlessly across page boundaries), **STAR / LOCK** protection, **DOWNLOAD**, and **DELETE**.
 
 ---
 
@@ -290,6 +290,9 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
 ---
 
 ## 9. Changelog
+
+### `v0.7.2` — 2026-12-01
+- **Scroll to Video Preview on Recording Select (`static/app.js`, `static/styles.css`):** Clicking any clip row in `#clip-list` now smoothly scrolls `.theater-card` into view (`scroll-margin-block-start: 0.75rem`, respecting `prefers-reduced-motion`) whenever the video preview is off-screen, while keeping desktop layout steady when the player is already fully visible.
 
 ### `v0.7.1` — 2026-12-01
 - **Server-Side Recordings Pagination (`storage.py`, `app.py`, `static/`):** Paginated `GET /api/recordings` (`page`, `page_size=25`, `selected_id`) with clamped page bounds, full filtered `total_count`/`total_bytes`, `recording_cameras`, and `selected_clip` reconciliation for externally purged clips. Added a `← PREV / PAGE XX / YY / NEXT →` footer bar, active playback preservation across page turns, cross-page theater `PREV / NEXT` stepping, request-sequence/paging guards, vanished date-filter recovery, and page-scoped bulk selection.

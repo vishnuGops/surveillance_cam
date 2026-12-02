@@ -70,6 +70,7 @@
   const videoCenterOverlay = document.getElementById("video-center-overlay");
   const btnCenterAction = document.getElementById("btn-center-action");
   const centerBufferRing = document.getElementById("center-buffer-ring");
+  const theaterCard = document.querySelector(".theater-card");
   const theaterPlaceholder = document.getElementById("theater-placeholder");
   const theaterBar = document.getElementById("theater-bar");
   const playerClipTitle = document.getElementById("player-clip-title");
@@ -839,7 +840,7 @@
     syncPlayerOverlay();
   });
 
-  function selectClip(clipOrId) {
+  function selectClip(clipOrId, { scrollToPlayer = false } = {}) {
     let clip = null;
     if (clipOrId && typeof clipOrId === "object") {
       clip = clipOrId;
@@ -886,6 +887,16 @@
     syncPlayerOverlay();
 
     updatePlayerHeader(clip);
+
+    if (scrollToPlayer && theaterCard) {
+      const rect = theaterCard.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight) {
+        const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth";
+        theaterCard.scrollIntoView({ behavior, block: "start" });
+      }
+    }
   }
 
   function updatePlayerHeader(clip) {
@@ -1078,7 +1089,9 @@
         </span>
       `;
       btn.querySelector(".clip-item-cam").textContent = clip.camera_name;
-      btn.addEventListener("click", () => selectClip(clip.id));
+      btn.addEventListener("click", () =>
+        selectClip(clip.id, { scrollToPlayer: true })
+      );
 
       li.appendChild(cb);
       li.appendChild(btn);
