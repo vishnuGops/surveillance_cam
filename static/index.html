@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>EYEz // Tactical Surveillance Matrix</title>
-    <link rel="stylesheet" href="/static/styles.css?v=0.7.2" />
+    <link rel="stylesheet" href="/static/styles.css?v=0.8.0" />
   </head>
   <body>
     <div class="app-shell">
@@ -213,8 +213,10 @@
                   <div class="clip-title-row">
                     <h2 id="player-clip-title">--</h2>
                     <span class="pill pill-star" id="player-locked-badge" hidden>LOCKED</span>
+                    <span class="pill pill-motion" id="player-motion-badge" hidden>MOTION</span>
                   </div>
                   <p class="clip-submeta" id="player-clip-meta">--</p>
+                  <div class="motion-events-bar" id="player-motion-events" hidden></div>
                 </div>
 
                 <div class="theater-controls">
@@ -262,14 +264,24 @@
                 </div>
 
                 <div class="filter-row filter-row-actions">
-                  <button
-                    type="button"
-                    class="chip-btn"
-                    id="btn-filter-starred"
-                    aria-pressed="false"
-                  >
-                    ★ LOCKED ONLY
-                  </button>
+                  <div class="filter-chips">
+                    <button
+                      type="button"
+                      class="chip-btn"
+                      id="btn-filter-starred"
+                      aria-pressed="false"
+                    >
+                      ★ LOCKED
+                    </button>
+                    <button
+                      type="button"
+                      class="chip-btn"
+                      id="btn-filter-motion"
+                      aria-pressed="false"
+                    >
+                      ⚡ MOTION
+                    </button>
+                  </div>
                   <button type="button" class="btn btn-sm" id="btn-refresh-recordings">
                     REFRESH
                   </button>
@@ -438,6 +450,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=0.7.2" defer></script>
+    <script src="/static/app.js?v=0.8.0" defer></script>
   </body>
 </html>

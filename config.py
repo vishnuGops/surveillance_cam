@@ -29,6 +29,8 @@ DEFAULT_DATA_DIR = Path(os.getenv("SURVEILLANCE_DATA_DIR", str(_PLATFORM_DATA_DI
 #   decode the frames that are recorded, inside the recorder thread (Raspberry Pi default).
 VALID_PIPELINES = {"decode", "passthrough"}
 _DEFAULT_PIPELINE = "passthrough" if IS_LINUX else "decode"
+VALID_RECORD_MODES = {"always", "motion", "off"}
+VALID_MOTION_SENSITIVITIES = {"low", "medium", "high", "off"}
 
 
 def _env_int(name: str, default: int) -> int:
@@ -70,6 +72,8 @@ class CameraConfig:
     name: str
     enabled: bool = True
     recording: bool = True
+    record_mode: str = "always"
+    motion_sensitivity: str = "medium"
     show_timestamp: bool = True
     night_mode: str = "auto"
     width: int = 1280
@@ -86,12 +90,27 @@ class CameraConfig:
         raw_nv = str(data.get("night_mode", "auto")).strip().lower()
         if raw_nv not in {"auto", "on", "off"}:
             raw_nv = "auto"
+
+        raw_mode = str(data.get("record_mode", "")).strip().lower()
+        if raw_mode in VALID_RECORD_MODES:
+            record_mode = raw_mode
+            recording = record_mode != "off"
+        else:
+            recording = bool(data.get("recording", True))
+            record_mode = "always" if recording else "off"
+
+        raw_motion = str(data.get("motion_sensitivity", "medium")).strip().lower()
+        if raw_motion not in VALID_MOTION_SENSITIVITIES:
+            raw_motion = "medium"
+
         return cls(
             id=str(data["id"]),
             index=int(data["index"]),
             name=str(data.get("name") or f"Camera {data['index']}"),
             enabled=bool(data.get("enabled", True)),
-            recording=bool(data.get("recording", True)),
+            recording=recording,
+            record_mode=record_mode,
+            motion_sensitivity=raw_motion,
             show_timestamp=True,
             night_mode=raw_nv,
             width=int(data.get("width", 1280)),
@@ -164,6 +183,22 @@ class AppSettings:
     # Max frames per second sent to each live viewer (0 = every frame).
     live_fps: float = field(
         default_factory=lambda: _env_float("SURVEILLANCE_LIVE_FPS", 10.0 if IS_LINUX else 0.0)
+    )
+    # Motion detection analysis rate (FPS) and default sensitivity preset.
+    motion_fps: float = field(
+        default_factory=lambda: _env_float("SURVEILLANCE_MOTION_FPS", 5.0)
+    )
+    default_motion_sensitivity: str = field(
+        default_factory=lambda: _env_choice(
+            "SURVEILLANCE_MOTION_SENSITIVITY", "medium", VALID_MOTION_SENSITIVITIES
+        )
+    )
+    # Motion-triggered recording pre-roll and post-roll durations (seconds).
+    motion_preroll_seconds: float = field(
+        default_factory=lambda: _env_float("SURVEILLANCE_MOTION_PREROLL_SECONDS", 4.0)
+    )
+    motion_postroll_seconds: float = field(
+        default_factory=lambda: _env_float("SURVEILLANCE_MOTION_POSTROLL_SECONDS", 10.0)
     )
 
 
@@ -280,12 +315,15 @@ class ConfigStore:
     def _create_camera_unlocked(
         self, cam_id: str, index: int, default_name: str | None
     ) -> CameraConfig:
+        auto_rec = self.settings.auto_record_new_cameras
         cam = CameraConfig(
             id=cam_id,
             index=index,
             name=default_name or f"Camera {index + 1}",
             enabled=True,
-            recording=self.settings.auto_record_new_cameras,
+            recording=auto_rec,
+            record_mode="always" if auto_rec else "off",
+            motion_sensitivity=self.settings.default_motion_sensitivity,
             show_timestamp=True,
             width=self.settings.default_width,
             height=self.settings.default_height,
@@ -309,6 +347,8 @@ class ConfigStore:
         *,
         name: str | None = None,
         recording: bool | None = None,
+        record_mode: str | None = None,
+        motion_sensitivity: str | None = None,
         show_timestamp: bool | None = None,
         night_mode: str | None = None,
         enabled: bool | None = None,
@@ -321,8 +361,18 @@ class ConfigStore:
                 cleaned = name.strip()
                 if cleaned:
                     cam.name = cleaned[:60]
-            if recording is not None:
-                cam.recording = recording
+            if record_mode is not None:
+                cleaned_mode = record_mode.strip().lower()
+                if cleaned_mode in VALID_RECORD_MODES:
+                    cam.record_mode = cleaned_mode
+                    cam.recording = cleaned_mode != "off"
+            elif recording is not None:
+                cam.recording = bool(recording)
+                cam.record_mode = "always" if cam.recording else "off"
+            if motion_sensitivity is not None:
+                cleaned_ms = motion_sensitivity.strip().lower()
+                if cleaned_ms in VALID_MOTION_SENSITIVITIES:
+                    cam.motion_sensitivity = cleaned_ms
             if show_timestamp is not None:
                 cam.show_timestamp = show_timestamp
             if night_mode is not None:

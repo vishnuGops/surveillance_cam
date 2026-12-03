@@ -29,6 +29,7 @@
       cameraId: "",
       date: "",
       starredOnly: false,
+      motionOnly: false,
     },
     playbackSpeed: 1,
     renamingCameraId: null,
@@ -76,6 +77,8 @@
   const playerClipTitle = document.getElementById("player-clip-title");
   const playerClipMeta = document.getElementById("player-clip-meta");
   const playerLockedBadge = document.getElementById("player-locked-badge");
+  const playerMotionBadge = document.getElementById("player-motion-badge");
+  const playerMotionEvents = document.getElementById("player-motion-events");
   const btnPrevClip = document.getElementById("btn-prev-clip");
   const btnNextClip = document.getElementById("btn-next-clip");
   const btnToggleStar = document.getElementById("btn-toggle-star");
@@ -86,6 +89,7 @@
   const filterCamera = document.getElementById("filter-camera");
   const filterDate = document.getElementById("filter-date");
   const btnFilterStarred = document.getElementById("btn-filter-starred");
+  const btnFilterMotion = document.getElementById("btn-filter-motion");
   const btnRefreshRecordings = document.getElementById("btn-refresh-recordings");
   const checkboxSelectAll = document.getElementById("checkbox-select-all");
   const clipSelectedLabel = document.getElementById("clip-selected-label");
@@ -393,8 +397,18 @@
         <div class="cam-hud-top">
           <div class="cam-hud-left">
             <span class="hud-pill hud-rec" data-field="rec-pill" hidden>
-              <span class="rec-pulse" aria-hidden="true"></span>
+              <span class="rec-pulse" data-field="rec-pulse" aria-hidden="true"></span>
               <span data-field="rec-timer">REC 00:00 / 05:00</span>
+            </span>
+            <span
+              class="hud-pill hud-motion"
+              data-field="motion-pill"
+              title="Motion Detected"
+              aria-label="Motion Detected"
+              hidden
+            >
+              <span class="motion-pulse" aria-hidden="true"></span>
+              <span>MOTION</span>
             </span>
             <span
               class="hud-pill hud-nv"
@@ -427,7 +441,8 @@
       <div class="cam-footer">
         <span class="cam-sub" data-field="sub"></span>
         <div class="cam-actions">
-          <button type="button" class="btn btn-sm" data-action="record">REC</button>
+          <button type="button" class="btn btn-sm" data-action="record" title="Cycle recording mode: 24/7 → Motion → Off">REC</button>
+          <button type="button" class="btn btn-sm" data-action="motion" title="Cycle motion sensitivity: Medium → High → Low → Off">MD:MED</button>
           <button type="button" class="btn btn-sm" data-action="nightmode">NV:AUTO</button>
           <button type="button" class="btn btn-sm" data-action="snapshot">SNAP</button>
           <button type="button" class="btn btn-sm" data-action="rename">RENAME</button>
@@ -460,17 +475,42 @@
       e.stopPropagation();
       const current = state.cameras.find((c) => c.id === cam.id);
       if (!current) return;
-      const nextRec = !current.recording.enabled;
+      const order = ["always", "motion", "off"];
+      const currMode =
+        current.recording?.mode ||
+        current.record_mode ||
+        (current.recording?.enabled ? "always" : "off");
+      const nextMode = order[(order.indexOf(currMode) + 1) % order.length];
       try {
         await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}`, {
           method: "PATCH",
-          body: JSON.stringify({ recording: nextRec }),
+          body: JSON.stringify({ record_mode: nextMode }),
         });
-        showToast(
-          nextRec
-            ? `Recording engaged // ${current.name}`
-            : `Recording stopped // ${current.name} loop archived`
-        );
+        const labelMap = {
+          always: `24/7 continuous recording // ${current.name}`,
+          motion: `Motion-triggered recording armed // ${current.name}`,
+          off: `Recording stopped // ${current.name} loop archived`,
+        };
+        showToast(labelMap[nextMode]);
+        await fetchCameras();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    card.querySelector('[data-action="motion"]').addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const current = state.cameras.find((c) => c.id === cam.id);
+      if (!current) return;
+      const order = ["medium", "high", "low", "off"];
+      const currSens = current.motion?.sensitivity || "medium";
+      const nextSens = order[(order.indexOf(currSens) + 1) % order.length];
+      try {
+        await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ motion_sensitivity: nextSens }),
+        });
+        showToast(`Motion detector // ${current.name} → ${nextSens.toUpperCase()}`);
         await fetchCameras();
       } catch (err) {
         showToast(err.message);
@@ -552,7 +592,9 @@
     const dot = card.querySelector('[data-field="dot"]');
     const hudStatus = card.querySelector('[data-field="hud-status"]');
     const recPill = card.querySelector('[data-field="rec-pill"]');
+    const recPulse = card.querySelector('[data-field="rec-pulse"]');
     const recTimer = card.querySelector('[data-field="rec-timer"]');
+    const motionPill = card.querySelector('[data-field="motion-pill"]');
     const nvPill = card.querySelector('[data-field="nv-pill"]');
     const hudMetrics = card.querySelector('[data-field="hud-metrics"]');
     const overlay = card.querySelector('[data-field="overlay"]');
@@ -562,6 +604,7 @@
     const subEl = card.querySelector('[data-field="sub"]');
 
     const btnRec = card.querySelector('[data-action="record"]');
+    const btnMotion = card.querySelector('[data-action="motion"]');
     const btnNv = card.querySelector('[data-action="nightmode"]');
 
     channelEl.textContent = formatChannel(cam.index);
@@ -597,18 +640,65 @@
       }
     }
 
+    const recMode =
+      cam.recording?.mode ||
+      cam.record_mode ||
+      (cam.recording?.enabled ? "always" : "off");
     const recActive = Boolean(cam.recording?.active);
-    const recEnabled = Boolean(cam.recording?.enabled);
-    recPill.hidden = !recActive;
+    const recStandby = Boolean(cam.recording?.standby) && isOnline;
 
     const segDur = Math.max(1, cam.recording?.segment_duration_seconds || 300);
     const segElapsed = Math.min(segDur, cam.recording?.segment_elapsed_seconds || 0);
-    recTimer.textContent = `REC ${formatDuration(segElapsed)} / ${formatDuration(segDur)}`;
+    if (recActive) {
+      recPill.hidden = false;
+      recPill.classList.add("hud-rec");
+      recPill.classList.remove("hud-armed");
+      if (recPulse) recPulse.hidden = false;
+      recTimer.textContent =
+        recMode === "motion"
+          ? `REC ${formatDuration(segElapsed)} · MOT`
+          : `REC ${formatDuration(segElapsed)} / ${formatDuration(segDur)}`;
+    } else if (recStandby) {
+      recPill.hidden = false;
+      recPill.classList.remove("hud-rec");
+      recPill.classList.add("hud-armed");
+      if (recPulse) recPulse.hidden = true;
+      recTimer.textContent = "◎ ARMED · MOT";
+    } else {
+      recPill.hidden = true;
+    }
+
     const pct = recActive ? Math.min(100, (segElapsed / segDur) * 100) : 0;
     loopFill.style.setProperty("--loop-pct", `${pct.toFixed(1)}%`);
 
-    btnRec.textContent = recEnabled ? "● REC" : "REC OFF";
-    btnRec.classList.toggle("btn-rec-active", recEnabled);
+    if (recMode === "always") {
+      btnRec.textContent = "● REC:24/7";
+      btnRec.classList.add("btn-rec-active");
+      btnRec.classList.remove("btn-rec-motion");
+    } else if (recMode === "motion") {
+      btnRec.textContent = recActive ? "● REC:MOT" : "◎ REC:MOT";
+      btnRec.classList.toggle("btn-rec-active", recActive);
+      btnRec.classList.toggle("btn-rec-motion", !recActive);
+    } else {
+      btnRec.textContent = "REC:OFF";
+      btnRec.classList.remove("btn-rec-active", "btn-rec-motion");
+    }
+
+    const motionActive = Boolean(cam.motion?.active) && isOnline;
+    const motionSens = (cam.motion?.sensitivity || "medium").toLowerCase();
+    const sensShort = {
+      high: "HI",
+      medium: "MED",
+      low: "LOW",
+      off: "OFF",
+    }[motionSens] || "MED";
+    if (motionPill) {
+      motionPill.hidden = !motionActive;
+    }
+    if (btnMotion) {
+      btnMotion.textContent = `MD:${sensShort}`;
+      btnMotion.classList.toggle("btn-motion-active", motionActive);
+    }
 
     const nvMode = (cam.night_vision?.mode || "auto").toUpperCase();
     const nvActive = Boolean(cam.night_vision?.active) && Boolean(cam.online);
@@ -679,8 +769,10 @@
 
     const onlineCount = cams.filter((c) => c.online).length;
     const recCount = cams.filter((c) => c.recording?.active).length;
+    const armedCount = cams.filter((c) => c.recording?.standby && c.online).length;
+    const armedSuffix = armedCount > 0 ? ` · ${armedCount} ARMED` : "";
     systemSummary.textContent = cams.length
-      ? `NODES: ${onlineCount}/${cams.length} ONLINE // REC: ${recCount} ACTIVE`
+      ? `NODES: ${onlineCount}/${cams.length} ONLINE // REC: ${recCount} ACTIVE${armedSuffix}`
       : "NODES: 00 // NO USB CAMERAS DETECTED";
 
     populateCameraFilterOptions();
@@ -909,6 +1001,41 @@
     )} // ${formatBytes(clip.size_bytes)} // ${res} // ${clip.filename}`;
 
     playerLockedBadge.hidden = !clip.locked;
+    if (playerMotionBadge) {
+      const hasMotion = Boolean(clip.has_motion);
+      const count = Number(clip.motion_count || (clip.motion_events || []).length || 0);
+      playerMotionBadge.hidden = !hasMotion;
+      playerMotionBadge.textContent = count > 1 ? `⚡ MOTION ×${count}` : "⚡ MOTION";
+    }
+    if (playerMotionEvents) {
+      const events = Array.isArray(clip.motion_events) ? clip.motion_events : [];
+      playerMotionEvents.innerHTML = "";
+      if (events.length > 0) {
+        playerMotionEvents.hidden = false;
+        const label = document.createElement("span");
+        label.className = "motion-events-label";
+        label.textContent = "JUMP TO MOTION:";
+        playerMotionEvents.appendChild(label);
+        events.slice(0, 12).forEach((ev) => {
+          const startSec = Math.max(0, Number(ev.start_sec || 0));
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "motion-event-chip";
+          btn.textContent = `⚡ ${formatDuration(startSec)}`;
+          btn.title = `Jump to ${formatDuration(startSec)} (peak ${Number(
+            ev.peak_pct || 0
+          ).toFixed(1)}%)`;
+          btn.addEventListener("click", () => {
+            const target = Math.max(0, startSec - 1.0);
+            recordingPlayer.currentTime = target;
+            recordingPlayer.play().catch(() => {});
+          });
+          playerMotionEvents.appendChild(btn);
+        });
+      } else {
+        playerMotionEvents.hidden = true;
+      }
+    }
     btnToggleStar.textContent = clip.locked ? "★ LOCKED" : "☆ STAR";
     btnToggleStar.classList.toggle("btn-star-active", Boolean(clip.locked));
     btnToggleStar.setAttribute("aria-pressed", String(Boolean(clip.locked)));
@@ -1075,11 +1202,15 @@
       const starTag = clip.locked
         ? `<span class="clip-star-tag" aria-label="Locked">★</span>`
         : "";
+      const motionTag = clip.has_motion
+        ? `<span class="clip-motion-tag" aria-label="Motion detected">MOT</span>`
+        : "";
 
       btn.innerHTML = `
         <span class="clip-thumb-wrap">
           ${thumbMarkup}
           ${starTag}
+          ${motionTag}
           <span class="clip-duration-tag">${formatDuration(clip.duration_seconds)}</span>
         </span>
         <span class="clip-item-info">
@@ -1258,6 +1389,15 @@
     btnFilterStarred.setAttribute("aria-pressed", String(state.filters.starredOnly));
     fetchRecordings({ page: 1, clearCheckedOnSuccess: true });
   });
+
+  if (btnFilterMotion) {
+    btnFilterMotion.addEventListener("click", () => {
+      state.filters.motionOnly = !state.filters.motionOnly;
+      btnFilterMotion.classList.toggle("is-active", state.filters.motionOnly);
+      btnFilterMotion.setAttribute("aria-pressed", String(state.filters.motionOnly));
+      fetchRecordings({ page: 1, clearCheckedOnSuccess: true });
+    });
+  }
 
   btnRefreshRecordings.addEventListener("click", () => {
     fetchRecordings({ forceRefresh: true });
@@ -1442,6 +1582,7 @@
     if (state.filters.cameraId) params.set("camera_id", state.filters.cameraId);
     if (state.filters.date) params.set("date", state.filters.date);
     if (state.filters.starredOnly) params.set("starred_only", "true");
+    if (state.filters.motionOnly) params.set("motion_only", "true");
     if (requestedSelectedId) params.set("selected_id", requestedSelectedId);
     params.set("page", String(Math.max(1, page)));
     params.set("page_size", String(RECORDINGS_PAGE_SIZE));

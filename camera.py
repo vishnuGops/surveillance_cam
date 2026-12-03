@@ -18,6 +18,7 @@ from typing import Any, Callable
 import cv2
 
 from config import AppSettings, CameraConfig, ConfigStore
+from motion import MotionDetector
 from night_vision import NightVisionProcessor
 from recorder import LoopRecorder
 from storage import StorageManager
@@ -146,6 +147,10 @@ class CameraStream:
         self.night_vision = NightVisionProcessor(
             mode=cam_config.night_mode, profile=settings.night_vision_profile
         )
+        self.motion = MotionDetector(
+            sensitivity=cam_config.motion_sensitivity,
+            sample_fps=settings.motion_fps,
+        )
         self._passthrough = settings.pipeline == "passthrough"
 
         self.recorder = LoopRecorder(
@@ -159,6 +164,8 @@ class CameraStream:
             hw_bitrate_kbps=settings.hw_bitrate_kbps,
             queue_frames=settings.recorder_queue_frames,
             prepare_frame=self._prepare_for_record,
+            preroll_seconds=settings.motion_preroll_seconds,
+            postroll_seconds=settings.motion_postroll_seconds,
         )
 
         self._stop_event = threading.Event()
@@ -179,7 +186,8 @@ class CameraStream:
             return
         self._stop_event.clear()
         self._started_at = time.monotonic()
-        self.recorder.start(enabled=self.config.recording and self.config.enabled)
+        rec_mode = self.config.record_mode if self.config.enabled else "off"
+        self.recorder.start(mode=rec_mode)
         self._thread = threading.Thread(
             target=self._capture_loop,
             name=f"capture-{self.config.id}",
@@ -204,8 +212,15 @@ class CameraStream:
         logger.info("Stopped camera stream %s", self.config.id)
 
     def set_recording(self, enabled: bool) -> None:
-        self.config.recording = enabled
-        self.recorder.set_enabled(enabled and self.config.enabled)
+        self.set_record_mode("always" if enabled else "off")
+
+    def set_record_mode(self, mode: str) -> None:
+        self.config.record_mode = mode
+        self.config.recording = mode != "off"
+        self.recorder.set_mode(mode if self.config.enabled else "off")
+
+    def set_motion_sensitivity(self, sensitivity: str) -> None:
+        self.config.motion_sensitivity = self.motion.set_sensitivity(sensitivity)
 
     def set_night_mode(self, mode: str) -> None:
         self.config.night_mode = self.night_vision.set_mode(mode)
@@ -214,9 +229,9 @@ class CameraStream:
         self.config.enabled = enabled
         if enabled:
             self.start()
-            self.recorder.set_enabled(self.config.recording)
+            self.recorder.set_mode(self.config.record_mode)
         else:
-            self.recorder.set_enabled(False)
+            self.recorder.set_mode("off")
             self.stop()
 
     @property
@@ -253,6 +268,7 @@ class CameraStream:
     def get_status(self) -> dict[str, Any]:
         rec_status = self.recorder.get_status()
         nv_status = self.night_vision.get_status()
+        motion_status = self.motion.get_status()
         with self._cond:
             return {
                 "id": self.config.id,
@@ -269,7 +285,9 @@ class CameraStream:
                 "fps": round(self._fps, 1),
                 "target_fps": self.config.fps,
                 "show_timestamp": self.config.show_timestamp,
+                "record_mode": self.config.record_mode,
                 "night_vision": nv_status,
+                "motion": motion_status,
                 "active_viewers": self._active_viewers,
                 "uptime_seconds": round(time.monotonic() - self._started_at, 1),
                 "error": self._error,
@@ -430,16 +448,33 @@ class CameraStream:
             if buf.ndim == 3:
                 # Backend ignored CONVERT_RGB=0 and decoded anyway: fall back to re-encoding.
                 height, width = buf.shape[:2]
-                if self.recorder.enabled:
-                    self.recorder.submit_frame(self._prepare_for_record(buf, now), now)
-                encoded_ok, encoded = cv2.imencode(".jpg", buf, encode_params)
+                m_res = (
+                    self.motion.process_bgr(buf, now)
+                    if self.motion.wants_sample(now)
+                    else self.motion.current_state(now)
+                )
+                self.recorder.notify_motion(m_res.active, m_res.score_pct, now)
+                prepared_frame = self._prepare_for_record(buf, now)
+                encoded_ok, encoded = cv2.imencode(".jpg", prepared_frame, encode_params)
                 if not encoded_ok:
                     continue
                 jpeg_bytes = encoded.tobytes()
+                if self.recorder.is_actively_recording:
+                    self.recorder.submit_frame(prepared_frame, now)
+                elif self.recorder.wants_preroll(now):
+                    self.recorder.buffer_preroll_jpeg(jpeg_bytes, now, prepared=True)
             else:
                 jpeg_bytes = buf.tobytes()
+                m_res = (
+                    self.motion.process_jpeg(jpeg_bytes, now)
+                    if self.motion.wants_sample(now)
+                    else self.motion.current_state(now)
+                )
+                self.recorder.notify_motion(m_res.active, m_res.score_pct, now)
                 if self.recorder.wants_frame(now):
                     self.recorder.submit_jpeg(jpeg_bytes, now)
+                elif self.recorder.wants_preroll(now):
+                    self.recorder.buffer_preroll_jpeg(jpeg_bytes, now, prepared=False)
 
             frame_times.append(now)
             fps = 0.0
@@ -482,6 +517,7 @@ class CameraStream:
             consecutive_failures = 0
             frame_times.clear()
             last_idle_jpeg_at = 0.0
+            self.motion.reset()
 
             try:
                 if self._passthrough:
@@ -505,6 +541,15 @@ class CameraStream:
                     consecutive_failures = 0
                     now = time.monotonic()
 
+                    # Evaluate motion on raw frame BEFORE night vision & timestamp overlay
+                    # so NV auto-switches and 1-Hz clock text never cause false motion triggers.
+                    m_res = (
+                        self.motion.process_bgr(frame, now)
+                        if self.motion.wants_sample(now)
+                        else self.motion.current_state(now)
+                    )
+                    self.recorder.notify_motion(m_res.active, m_res.score_pct, now)
+
                     frame, night_active = self.night_vision.process(frame, now)
 
                     for hook in self.frame_hooks:
@@ -516,9 +561,6 @@ class CameraStream:
                             logger.exception("[%s] Frame hook failed", self.config.id)
 
                     self._draw_overlay(frame, night_active=night_active)
-
-                    if self.recorder.enabled:
-                        self.recorder.submit_frame(frame, now)
 
                     frame_times.append(now)
                     fps = 0.0
@@ -544,6 +586,21 @@ class CameraStream:
                             jpeg_bytes = buffer.tobytes()
                             if not has_viewers:
                                 last_idle_jpeg_at = now
+
+                    if self.recorder.is_actively_recording:
+                        self.recorder.submit_frame(frame, now)
+                    elif self.recorder.wants_preroll(now):
+                        preroll_jpeg = jpeg_bytes
+                        if preroll_jpeg is None:
+                            encoded_ok, buffer = cv2.imencode(
+                                ".jpg", frame, encode_params
+                            )
+                            if encoded_ok:
+                                preroll_jpeg = buffer.tobytes()
+                        if preroll_jpeg is not None:
+                            self.recorder.buffer_preroll_jpeg(
+                                preroll_jpeg, now, prepared=True
+                            )
 
                     with self._cond:
                         if jpeg_bytes is not None:
@@ -741,6 +798,8 @@ class CameraManager:
         *,
         name: str | None = None,
         recording: bool | None = None,
+        record_mode: str | None = None,
+        motion_sensitivity: str | None = None,
         show_timestamp: bool | None = None,
         night_mode: str | None = None,
         enabled: bool | None = None,
@@ -753,6 +812,8 @@ class CameraManager:
                 cam_id,
                 name=name,
                 recording=recording,
+                record_mode=record_mode,
+                motion_sensitivity=motion_sensitivity,
                 show_timestamp=show_timestamp,
                 night_mode=night_mode,
                 enabled=enabled,
@@ -762,8 +823,10 @@ class CameraManager:
             stream.config = updated_cfg
             if night_mode is not None:
                 stream.set_night_mode(updated_cfg.night_mode)
+            if motion_sensitivity is not None:
+                stream.set_motion_sensitivity(updated_cfg.motion_sensitivity)
             if enabled is not None:
                 stream.set_enabled(enabled)
-            elif recording is not None:
-                stream.set_recording(recording)
+            elif record_mode is not None or recording is not None:
+                stream.set_record_mode(updated_cfg.record_mode)
             return stream.get_status()

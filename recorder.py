@@ -12,6 +12,7 @@ vision + timestamp overlay), and encodes with the Pi's hardware H.264 encoder
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime
 from fractions import Fraction
 import json
@@ -33,6 +34,7 @@ logger = logging.getLogger("surveillance.recorder")
 
 IS_LINUX = sys.platform.startswith("linux")
 HW_ENCODER = "h264_v4l2m2m"
+VALID_RECORD_MODES = {"always", "motion", "off"}
 
 PrepareFrame = Callable[[np.ndarray, float], np.ndarray]
 
@@ -53,6 +55,8 @@ class LoopRecorder:
         hw_bitrate_kbps: int = 1200,
         queue_frames: int = 60,
         prepare_frame: PrepareFrame | None = None,
+        preroll_seconds: float = 4.0,
+        postroll_seconds: float = 10.0,
     ) -> None:
         self.camera_id = camera_id
         self._get_camera_name = get_camera_name
@@ -66,14 +70,29 @@ class LoopRecorder:
         self._hw_failed = False
         self._prepare_frame = prepare_frame
         self._next_due: float = 0.0
+        self._preroll_next_due: float = 0.0
         self._codec_name: str = ""
 
-        # Items are (BGR frame | raw JPEG bytes, monotonic timestamp), or None to wake.
-        self._queue: queue.Queue[tuple[np.ndarray | bytes, float] | None] = queue.Queue(
+        self._preroll_seconds = max(0.0, float(preroll_seconds))
+        self._postroll_seconds = max(1.0, float(postroll_seconds))
+        self._max_preroll_frames = max(8, int(self._preroll_seconds * 16) + 4)
+
+        # Items are (BGR frame | raw JPEG bytes, monotonic timestamp, prepared_flag), or None to wake.
+        self._queue: queue.Queue[tuple[np.ndarray | bytes, float, bool] | None] = queue.Queue(
             maxsize=max(2, int(queue_frames))
         )
+        # Compressed JPEG ring buffer for standby pre-roll + flush queue drained directly
+        # in _run_loop so Linux's 8-slot BGR queue never drops pre-roll frames.
+        # Flush items carry (jpeg, ts, prepared, is_preroll).
+        self._preroll: deque[tuple[bytes, float, bool]] = deque()
+        self._preroll_to_flush: deque[tuple[bytes, float, bool, bool]] = deque()
+
         self._lock = threading.Lock()
-        self._enabled = False
+        self._mode: str = "off"  # "always" | "motion" | "off"
+        self._motion_recording: bool = False
+        self._motion_record_until: float = 0.0
+        self._current_motion_active: bool = False
+        self._current_motion_pct: float = 0.0
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -83,11 +102,17 @@ class LoopRecorder:
         self._seg_paths: tuple[Path, Path, Path, Path] | None = None
         self._seg_started_dt: datetime | None = None
         self._seg_started_mono: float = 0.0
+        self._seg_mode: str = "always"
         self._seg_width: int = 0
         self._seg_height: int = 0
         self._seg_frames: int = 0
         self._last_pts: int = -1
         self._thumb_saved: bool = False
+        self._last_thumb_mono: float = 0.0
+        self._seg_has_motion: bool = False
+        self._seg_peak_motion_pct: float = 0.0
+        self._seg_thumb_motion_pct: float = 0.0
+        self._seg_motion_events: list[dict[str, float]] = []
 
         # Telemetry
         self._segments_completed: int = 0
@@ -96,11 +121,39 @@ class LoopRecorder:
     @property
     def enabled(self) -> bool:
         with self._lock:
-            return self._enabled
+            return self._mode != "off"
 
-    def start(self, enabled: bool = True) -> None:
+    @property
+    def mode(self) -> str:
         with self._lock:
-            self._enabled = enabled
+            return self._mode
+
+    @property
+    def is_actively_recording(self) -> bool:
+        if self._stop_event.is_set():
+            return False
+        with self._lock:
+            return self._mode == "always" or (
+                self._mode == "motion" and self._motion_recording
+            )
+
+    def _wake_loop(self) -> None:
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+
+    def start(self, enabled: bool = True, *, mode: str | None = None) -> None:
+        resolved = (mode or ("always" if enabled else "off")).strip().lower()
+        if resolved not in VALID_RECORD_MODES:
+            resolved = "always" if enabled else "off"
+        with self._lock:
+            self._mode = resolved
+            if resolved != "motion":
+                self._motion_recording = False
+                self._motion_record_until = 0.0
+                self._preroll.clear()
+                self._preroll_to_flush.clear()
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
@@ -111,22 +164,40 @@ class LoopRecorder:
             )
             self._thread.start()
 
-    def set_enabled(self, enabled: bool) -> None:
+    def set_mode(self, mode: str) -> None:
+        cleaned = (mode or "off").strip().lower()
+        if cleaned not in VALID_RECORD_MODES:
+            cleaned = "off"
+        should_wake = False
         with self._lock:
-            self._enabled = enabled
-        if not enabled:
-            # Wake encoder thread so it immediately finalizes any active segment.
-            try:
-                self._queue.put_nowait(None)
-            except queue.Full:
-                pass
+            prev = self._mode
+            self._mode = cleaned
+            if cleaned == "off":
+                self._motion_recording = False
+                self._motion_record_until = 0.0
+                self._preroll.clear()
+                self._preroll_to_flush.clear()
+                should_wake = True
+            elif cleaned == "always":
+                self._motion_recording = False
+                self._motion_record_until = 0.0
+                self._preroll.clear()
+                self._preroll_to_flush.clear()
+            elif cleaned == "motion" and prev != "motion":
+                self._motion_recording = False
+                self._motion_record_until = 0.0
+                self._preroll.clear()
+                self._preroll_to_flush.clear()
+                should_wake = True
+        if should_wake:
+            self._wake_loop()
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.set_mode("always" if enabled else "off")
 
     def stop(self) -> None:
         self._stop_event.set()
-        try:
-            self._queue.put_nowait(None)
-        except queue.Full:
-            pass
+        self._wake_loop()
         if self._thread is not None:
             self._thread.join(timeout=8.0)
             self._thread = None
@@ -145,42 +216,120 @@ class LoopRecorder:
         return True
 
     def wants_frame(self, timestamp: float) -> bool:
-        """True if a frame at `timestamp` would be recorded (lets callers skip work)."""
-        return self.enabled and not self._stop_event.is_set() and self._due(timestamp)
+        """True if a frame at `timestamp` should be encoded right now."""
+        return self.is_actively_recording and self._due(timestamp)
+
+    def wants_preroll(self, timestamp: float) -> bool:
+        """True when in motion standby and due to buffer a compressed pre-roll frame."""
+        if self._stop_event.is_set() or self._preroll_seconds <= 0.0:
+            return False
+        with self._lock:
+            if self._mode != "motion" or self._motion_recording:
+                return False
+        fps = self._get_record_fps()
+        preroll_fps = min(15.0, fps) if fps > 0 else 15.0
+        interval = 1.0 / preroll_fps
+        if timestamp + 0.002 < self._preroll_next_due:
+            return False
+        self._preroll_next_due += interval
+        if self._preroll_next_due <= timestamp:
+            self._preroll_next_due = timestamp + interval
+        return True
+
+    def buffer_preroll_jpeg(
+        self, jpeg: bytes, timestamp: float, *, prepared: bool = False
+    ) -> None:
+        """Store a compressed JPEG in the rolling pre-roll ring buffer."""
+        if self._preroll_seconds <= 0.0:
+            return
+        cutoff = timestamp - self._preroll_seconds
+        with self._lock:
+            if self._mode != "motion" or self._motion_recording:
+                return
+            self._preroll.append((jpeg, timestamp, prepared))
+            while self._preroll and (
+                self._preroll[0][1] < cutoff
+                or len(self._preroll) > self._max_preroll_frames
+            ):
+                self._preroll.popleft()
+
+    def notify_motion(
+        self, active: bool, score_pct: float, timestamp: float
+    ) -> None:
+        """Update live motion state and drive motion-triggered recording transitions."""
+        should_wake = False
+        with self._lock:
+            self._current_motion_active = bool(active)
+            self._current_motion_pct = max(0.0, float(score_pct))
+            if self._mode == "motion" and not self._stop_event.is_set():
+                if active:
+                    until = timestamp + self._postroll_seconds
+                    if until > self._motion_record_until:
+                        self._motion_record_until = until
+                    if not self._motion_recording:
+                        self._motion_recording = True
+                        if self._preroll:
+                            self._preroll_to_flush.extend(
+                                (jpeg, ts, prepared, True)
+                                for jpeg, ts, prepared in self._preroll
+                            )
+                            self._preroll.clear()
+                        should_wake = True
+                elif self._motion_recording and timestamp >= self._motion_record_until:
+                    self._motion_recording = False
+                    should_wake = True
+        if should_wake:
+            self._wake_loop()
 
     def submit_frame(self, frame: np.ndarray, timestamp: float) -> None:
         """Non-blocking frame submission called from the camera capture thread."""
-        if not self.enabled or self._stop_event.is_set():
+        if not self.is_actively_recording:
             return
         if not self._due(timestamp):
             return
         try:
-            self._queue.put_nowait((frame.copy(), timestamp))
+            self._queue.put_nowait((frame.copy(), timestamp, True))
         except queue.Full:
             # Drop frame rather than blocking live camera feed.
             pass
 
-    def submit_jpeg(self, jpeg: bytes, timestamp: float) -> None:
+    def submit_jpeg(
+        self, jpeg: bytes, timestamp: float, *, prepared: bool = False
+    ) -> None:
         """Queue a raw camera JPEG; decoding happens on the recorder thread.
 
         The caller must already have checked `wants_frame(timestamp)`.
         """
+        with self._lock:
+            # Keep strict chronological order while pre-roll frames are still draining
+            if self._preroll_to_flush:
+                if len(self._preroll_to_flush) < 90:
+                    self._preroll_to_flush.append((jpeg, timestamp, prepared, False))
+                return
         try:
-            self._queue.put_nowait((jpeg, timestamp))
+            self._queue.put_nowait((jpeg, timestamp, prepared))
         except queue.Full:
-            pass
+            with self._lock:
+                if self._mode == "motion" and len(self._preroll_to_flush) < 90:
+                    self._preroll_to_flush.append((jpeg, timestamp, prepared, False))
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
-            active = self._container is not None and self._enabled
+            recording_now = self._mode == "always" or (
+                self._mode == "motion" and self._motion_recording
+            )
+            active = self._container is not None and recording_now
+            standby = self._mode == "motion" and not active
             elapsed = (
                 max(0.0, time.monotonic() - self._seg_started_mono)
                 if active
                 else 0.0
             )
             return {
-                "enabled": self._enabled,
+                "enabled": self._mode != "off",
+                "mode": self._mode,
                 "active": active,
+                "standby": standby,
                 "segment_duration_seconds": self._get_segment_duration(),
                 "segment_elapsed_seconds": round(elapsed, 1),
                 "segment_started_at": (
@@ -251,11 +400,17 @@ class LoopRecorder:
             self._seg_paths = paths
             self._seg_started_dt = started_dt
             self._seg_started_mono = now_mono
+            self._seg_mode = self._mode
             self._seg_width = even_w
             self._seg_height = even_h
             self._seg_frames = 0
             self._last_pts = -1
             self._thumb_saved = False
+            self._last_thumb_mono = 0.0
+            self._seg_has_motion = False
+            self._seg_peak_motion_pct = 0.0
+            self._seg_thumb_motion_pct = 0.0
+            self._seg_motion_events = []
             self._last_error = None
 
         logger.info(
@@ -305,6 +460,10 @@ class LoopRecorder:
         frames_written = self._seg_frames
         width = self._seg_width
         height = self._seg_height
+        seg_mode = self._seg_mode
+        seg_has_motion = self._seg_has_motion
+        seg_peak_motion_pct = self._seg_peak_motion_pct
+        seg_motion_events = list(self._seg_motion_events)
 
         container = self._container
         stream = self._stream
@@ -318,6 +477,11 @@ class LoopRecorder:
             self._seg_frames = 0
             self._last_pts = -1
             self._thumb_saved = False
+            self._last_thumb_mono = 0.0
+            self._seg_has_motion = False
+            self._seg_peak_motion_pct = 0.0
+            self._seg_thumb_motion_pct = 0.0
+            self._seg_motion_events = []
 
         try:
             if not discard and stream is not None and frames_written > 0:
@@ -341,16 +505,30 @@ class LoopRecorder:
 
         try:
             part_mp4.replace(final_mp4)
+            rounded_dur = round(duration, 1)
+            clamped_events = [
+                {
+                    "start_sec": round(min(rounded_dur, max(0.0, float(ev["start_sec"]))), 1),
+                    "end_sec": round(min(rounded_dur, max(0.0, float(ev["end_sec"]))), 1),
+                    "peak_pct": round(float(ev["peak_pct"]), 2),
+                }
+                for ev in seg_motion_events
+            ]
             meta = {
                 "camera_id": self.camera_id,
                 "camera_name": self._get_camera_name(),
                 "started_at": started_dt.isoformat(timespec="seconds"),
                 "ended_at": ended_dt.isoformat(timespec="seconds"),
-                "duration_seconds": round(duration, 1),
+                "duration_seconds": rounded_dur,
                 "width": width,
                 "height": height,
                 "frames": frames_written,
                 "locked": False,
+                "record_mode": seg_mode,
+                "has_motion": bool(seg_has_motion),
+                "motion_count": len(clamped_events),
+                "peak_motion_pct": round(seg_peak_motion_pct, 2),
+                "motion_events": clamped_events,
             }
             tmp_meta = meta_json.with_suffix(".tmp")
             tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -370,7 +548,9 @@ class LoopRecorder:
         except Exception:
             logger.exception("[%s] Failed finalizing metadata", self.camera_id)
 
-    def _encode_frame(self, frame: np.ndarray, now_mono: float) -> None:
+    def _encode_frame(
+        self, frame: np.ndarray, now_mono: float, *, record_motion: bool = True
+    ) -> None:
         h, w = frame.shape[:2]
         even_w, even_h = w & ~1, h & ~1
         if even_w < 2 or even_h < 2:
@@ -406,6 +586,7 @@ class LoopRecorder:
             # Capture a clean thumbnail on first frame, then refresh once after 1s
             # once webcam auto-exposure has settled.
             self._write_thumbnail(frame, self._seg_paths[2])
+            self._last_thumb_mono = now_mono
             if (now_mono - self._seg_started_mono) >= 1.0:
                 self._thumb_saved = True
 
@@ -413,6 +594,39 @@ class LoopRecorder:
         if pts <= self._last_pts:
             pts = self._last_pts + 1
         self._last_pts = pts
+        rel_sec = pts / 1000.0
+
+        with self._lock:
+            motion_active = self._current_motion_active
+            motion_pct = self._current_motion_pct
+
+        if record_motion and motion_active:
+            self._seg_has_motion = True
+            if motion_pct > self._seg_peak_motion_pct:
+                self._seg_peak_motion_pct = motion_pct
+            if self._seg_motion_events and (
+                rel_sec - self._seg_motion_events[-1]["end_sec"]
+            ) <= 3.0:
+                ev = self._seg_motion_events[-1]
+                ev["end_sec"] = round(rel_sec, 1)
+                if motion_pct > ev["peak_pct"]:
+                    ev["peak_pct"] = round(motion_pct, 2)
+            elif len(self._seg_motion_events) < 100:
+                self._seg_motion_events.append(
+                    {
+                        "start_sec": round(rel_sec, 1),
+                        "end_sec": round(rel_sec, 1),
+                        "peak_pct": round(motion_pct, 2),
+                    }
+                )
+            if (
+                self._seg_paths is not None
+                and motion_pct >= self._seg_thumb_motion_pct + 0.35
+                and (now_mono - self._last_thumb_mono) >= 1.0
+            ):
+                self._write_thumbnail(frame, self._seg_paths[2])
+                self._seg_thumb_motion_pct = motion_pct
+                self._last_thumb_mono = now_mono
 
         if IS_LINUX:
             # OpenCV's NEON colour conversion is ~3x faster on a Pi than PyAV's bgr24 path.
@@ -427,33 +641,52 @@ class LoopRecorder:
             self._container.mux(packet)
         self._seg_frames += 1
 
+    def _pop_preroll_item(self) -> tuple[bytes, float, bool, bool] | None:
+        with self._lock:
+            if self._preroll_to_flush:
+                return self._preroll_to_flush.popleft()
+            return None
+
     def _run_loop(self) -> None:
         try:
             while not self._stop_event.is_set():
-                try:
-                    item = self._queue.get(timeout=0.5)
-                except queue.Empty:
-                    if not self.enabled and self._container is not None:
-                        self._close_segment()
-                    elif (
-                        self._container is not None
-                        and (time.monotonic() - self._seg_started_mono)
-                        >= max(10, self._get_segment_duration())
-                    ):
-                        self._close_segment()
-                    continue
+                # First drain any flushed pre-roll frames in strict chronological order
+                # before pulling from _queue (avoids Linux's 8-slot queue dropping pre-roll).
+                item: tuple[np.ndarray | bytes, float, bool] | None = None
+                is_preroll = False
+                if self.is_actively_recording:
+                    preroll_item = self._pop_preroll_item()
+                    if preroll_item is not None:
+                        item = (preroll_item[0], preroll_item[1], preroll_item[2])
+                        is_preroll = preroll_item[3]
 
                 if item is None:
-                    if not self.enabled and self._container is not None:
+                    try:
+                        item = self._queue.get(timeout=0.5)
+                    except queue.Empty:
+                        if not self.is_actively_recording and self._container is not None:
+                            self._close_segment()
+                        elif (
+                            self._container is not None
+                            and (time.monotonic() - self._seg_started_mono)
+                            >= max(10, self._get_segment_duration())
+                        ):
+                            self._close_segment()
+                        continue
+
+                if item is None:
+                    if not self.is_actively_recording and self._container is not None:
                         self._close_segment()
                     continue
 
-                if not self.enabled:
+                if not self.is_actively_recording:
+                    with self._lock:
+                        self._preroll_to_flush.clear()
                     if self._container is not None:
                         self._close_segment()
                     continue
 
-                frame, ts = item
+                frame, ts, prepared = item
                 try:
                     if isinstance(frame, bytes):
                         frame = cv2.imdecode(
@@ -461,9 +694,9 @@ class LoopRecorder:
                         )
                         if frame is None:
                             continue
-                        if self._prepare_frame is not None:
+                        if not prepared and self._prepare_frame is not None:
                             frame = self._prepare_frame(frame, ts)
-                    self._encode_frame(frame, ts)
+                    self._encode_frame(frame, ts, record_motion=not is_preroll)
                 except Exception as exc:
                     with self._lock:
                         self._last_error = f"Encode error: {exc}"

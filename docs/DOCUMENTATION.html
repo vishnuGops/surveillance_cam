@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="doc-source-sha256" content="d1b5c3b3f36d2c9a6fbb2892c700e5632c2ff2dd65a9739ebf8932a8137a6daa" />
+    <meta name="doc-source-sha256" content="9afeb2325797779c3a859a0b2705b533ac5b92326b8e88c7a54a3af755398f82" />
     <title>EYEz — Project &amp; Architecture Documentation</title>
     <style>
       :root {
@@ -366,6 +366,7 @@
 <li><a href="#7-web-dashboard-guide">7. Web Dashboard Guide</a></li>
 <li><a href="#8-keeping-docs-in-sync">8. Keeping Docs in Sync</a></li>
 <li><a href="#9-changelog">9. Changelog</a><ul>
+<li><a href="#v080-2026-12-02">v0.8.0 — 2026-12-02</a></li>
 <li><a href="#v072-2026-12-01">v0.7.2 — 2026-12-01</a></li>
 <li><a href="#v071-2026-12-01">v0.7.1 — 2026-12-01</a></li>
 <li><a href="#v070-linux-2026-11-24-linux-pi-branch">v0.7.0-linux — 2026-11-24 (linux-pi branch)</a></li>
@@ -389,7 +390,7 @@
 </nav>
         <div class="sync-meta">
           Synced from DOCUMENTATION.md<br />
-          SHA-256: d1b5c3b3f36d
+          SHA-256: 9afeb2325797
         </div>
       </aside>
 
@@ -429,7 +430,11 @@
 </tr>
 <tr>
 <td><code>camera.py</code></td>
-<td><code>CameraManager</code> (USB auto-discovery, Windows friendly name lookup, periodic retention sweep) and <code>CameraStream</code> (per-camera capture thread, night vision hook, timestamp HUD, MJPEG encoding, <code>frame_hooks</code>).</td>
+<td><code>CameraManager</code> (USB auto-discovery, Windows friendly name lookup, periodic retention sweep) and <code>CameraStream</code> (per-camera capture thread, motion detection, night vision hook, timestamp HUD, MJPEG encoding, <code>frame_hooks</code>).</td>
+</tr>
+<tr>
+<td><code>motion.py</code></td>
+<td><code>MotionDetector</code> — per-camera lightweight EMA frame-differencing motion detector (<code>160×90</code> grayscale + <code>IMREAD_REDUCED_GRAYSCALE_8</code> DCT decode on Pi, two-speed background model, global lighting-shift guard, persistence &amp; hold).</td>
 </tr>
 <tr>
 <td><code>night_vision.py</code></td>
@@ -670,7 +675,7 @@
 <tr>
 <td><code>PATCH</code></td>
 <td><code>/api/cameras/{cam_id}</code></td>
-<td>Updates camera fields: <code>name</code>, <code>recording</code>, <code>night_mode</code> (<code>auto\|on\|off</code>), <code>enabled</code>. Persists to <code>config.json</code>.</td>
+<td>Updates camera fields: <code>name</code>, <code>recording</code>, <code>record_mode</code> (<code>always\|motion\|off</code>), <code>motion_sensitivity</code> (<code>low\|medium\|high\|off</code>), <code>night_mode</code> (<code>auto\|on\|off</code>), <code>enabled</code>. Persists to <code>config.json</code>.</td>
 </tr>
 <tr>
 <td><code>GET</code></td>
@@ -697,7 +702,7 @@
 <tr>
 <td><code>GET</code></td>
 <td><code>/api/recordings</code></td>
-<td>Lists finalized clips (newest first, paginated). Query params: <code>camera_id</code>, <code>date</code> (<code>YYYY-MM-DD</code>), <code>starred_only</code> (<code>bool</code>), <code>page</code> (<code>int</code>, default <code>1</code>), <code>page_size</code> (<code>int</code>, default <code>25</code>), <code>selected_id</code>, <code>refresh</code> (<code>bool</code>).</td>
+<td>Lists finalized clips (newest first, paginated). Query params: <code>camera_id</code>, <code>date</code> (<code>YYYY-MM-DD</code>), <code>starred_only</code> (<code>bool</code>), <code>motion_only</code> (<code>bool</code>), <code>page</code> (<code>int</code>, default <code>1</code>), <code>page_size</code> (<code>int</code>, default <code>25</code>), <code>selected_id</code>, <code>refresh</code> (<code>bool</code>).</td>
 </tr>
 <tr>
 <td><code>GET</code></td>
@@ -908,6 +913,26 @@
 <td><code>exposure_dynamic_framerate=0</code></td>
 <td>Linux only: comma-separated <code>v4l2-ctl -c</code> controls applied when a camera opens.</td>
 </tr>
+<tr>
+<td><code>SURVEILLANCE_MOTION_FPS</code></td>
+<td><code>5.0</code></td>
+<td>Motion detection sampling rate in FPS.</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_MOTION_SENSITIVITY</code></td>
+<td><code>medium</code></td>
+<td>Default per-camera motion sensitivity (<code>low</code>, <code>medium</code>, <code>high</code>, <code>off</code>).</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_MOTION_PREROLL_SECONDS</code></td>
+<td><code>4.0</code></td>
+<td>Compressed JPEG pre-roll ring buffer duration for <code>motion</code> recording mode.</td>
+</tr>
+<tr>
+<td><code>SURVEILLANCE_MOTION_POSTROLL_SECONDS</code></td>
+<td><code>10.0</code></td>
+<td>Post-motion recording cooldown before finalizing a clip in <code>motion</code> mode.</td>
+</tr>
 </tbody>
 </table>
 <h3 id="raspberry-pi-linux-linux-pi-branch">Raspberry Pi / Linux (<code>linux-pi</code> branch)</h3>
@@ -948,6 +973,12 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
 </code></pre>
 <hr />
 <h2 id="9-changelog">9. Changelog</h2>
+<h3 id="v080-2026-12-02"><code>v0.8.0</code> — 2026-12-02</h3>
+<ul>
+<li><strong>EMA Frame-Differencing Motion Detection (<code>motion.py</code>, <code>camera.py</code>):</strong> Added per-camera <code>MotionDetector</code> operating on <code>160×90</code> luma (<code>cv2.IMREAD_REDUCED_GRAYSCALE_8</code> DCT-scaled decode in Linux <code>passthrough</code> mode, <code>INTER_AREA</code> downscale in Windows <code>decode</code> mode) before night vision and timestamp overlay, with a two-speed EMA background model, uniform illumination/exposure jump guard, startup warmup, persistence debounce, and <code>low</code> / <code>medium</code> / <code>high</code> / <code>off</code> sensitivity presets.</li>
+<li><strong>Dual Recording Modes + Motion Tagging (<code>recorder.py</code>, <code>config.py</code>, <code>storage.py</code>, <code>app.py</code>):</strong> Upgraded <code>LoopRecorder</code> to support <code>record_mode</code> (<code>always</code> / <code>motion</code> / <code>off</code>) with backward-compatible <code>recording</code> boolean sync. Continuous (<code>always</code>) loops tag <code>has_motion</code>, <code>motion_count</code>, <code>peak_motion_pct</code>, and <code>motion_events</code> in <code>*.meta.json</code> and upgrade thumbnails to the peak-motion frame; motion-triggered (<code>motion</code>) mode maintains a bounded compressed-JPEG pre-roll ring buffer (4s default) and post-roll cooldown (10s default) drained off the 8-slot Linux queue. Added <code>motion_only</code> filter to <code>GET /api/recordings</code> and <code>record_mode</code> / <code>motion_sensitivity</code> to <code>PATCH /api/cameras/{cam_id}</code>.</li>
+<li><strong>Motion Dashboard UX &amp; Pi Deploy (<code>static/</code>, <code>scripts/linux/deploy.sh</code>):</strong> Added live <code>MOTION</code> &amp; <code>◎ ARMED · MOT</code> HUD pills, <code>REC:24/7 → REC:MOT → REC:OFF</code> and <code>MD:MED/HI/LOW/OFF</code> card buttons, <code>⚡ MOTION</code> archive filter, clip <code>MOT</code> thumbnail badges, and clickable jump-to-motion timestamp chips in the Recordings theater. Added <code>motion.py</code> to <code>scripts/linux/deploy.sh</code>.</li>
+</ul>
 <h3 id="v072-2026-12-01"><code>v0.7.2</code> — 2026-12-01</h3>
 <ul>
 <li><strong>Scroll to Video Preview on Recording Select (<code>static/app.js</code>, <code>static/styles.css</code>):</strong> Clicking any clip row in <code>#clip-list</code> now smoothly scrolls <code>.theater-card</code> into view (<code>scroll-margin-block-start: 0.75rem</code>, respecting <code>prefers-reduced-motion</code>) whenever the video preview is off-screen, while keeping desktop layout steady when the player is already fully visible.</li>

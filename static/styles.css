@@ -416,6 +416,25 @@ body {
   border-color: #ef4444;
 }
 
+.btn-rec-motion {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.btn-rec-motion:hover {
+  background: rgb(255 106 0 / 24%);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.btn-motion-active {
+  background: rgb(255 106 0 / 22%);
+  border-color: var(--accent);
+  color: var(--accent-bright);
+  box-shadow: 0 0 10px rgb(255 106 0 / 28%);
+}
+
 .btn-nv-active {
   background: rgb(34 197 94 / 16%);
   border-color: rgb(34 197 94 / 65%);
@@ -762,6 +781,27 @@ body {
   background: rgb(80 12 12 / 88%);
   border-color: rgb(239 68 68 / 65%);
   color: #fecaca;
+}
+
+.hud-armed {
+  background: rgb(42 22 6 / 86%);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
+}
+
+.hud-motion {
+  background: rgb(95 36 0 / 90%);
+  border-color: var(--accent);
+  color: #ffd7ba;
+  box-shadow: 0 0 14px rgb(255 106 0 / 40%);
+}
+
+.motion-pulse {
+  inline-size: 0.46rem;
+  block-size: 0.46rem;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: pulse-rec 0.85s ease-in-out infinite;
 }
 
 .hud-nv {
@@ -1134,6 +1174,47 @@ body {
   border: 1px solid var(--accent-border);
 }
 
+.pill-motion {
+  background: rgb(255 106 0 / 20%);
+  color: #ffd7ba;
+  border: 1px solid var(--accent);
+}
+
+.motion-events-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-block-start: 0.42rem;
+}
+
+.motion-events-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.motion-event-chip {
+  appearance: none;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 0.14rem 0.45rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.motion-event-chip:hover {
+  background: var(--accent);
+  border-color: var(--accent-bright);
+  color: #070708;
+}
+
 .theater-controls {
   display: flex;
   flex-wrap: wrap;
@@ -1190,6 +1271,15 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.filter-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
 }
 
 .select-input {
@@ -1372,6 +1462,19 @@ body {
   background: var(--accent);
   color: #070708;
   font-weight: 700;
+}
+
+.clip-motion-tag {
+  position: absolute;
+  inset-block-end: 3px;
+  inset-inline-start: 3px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 0.05rem 0.28rem;
+  border-radius: var(--radius-sm);
+  background: rgb(255 106 0 / 92%);
+  color: #070708;
 }
 
 .clip-item-info {

@@ -139,6 +139,9 @@ class StorageManager:
 
         clip_id = f"{cam_id}/{date_str}/{stem}"
         encoded_id = quote(clip_id, safe="/")
+        raw_events = meta.get("motion_events")
+        motion_events = raw_events if isinstance(raw_events, list) else []
+        has_motion = bool(meta.get("has_motion", bool(motion_events)))
         return {
             "id": clip_id,
             "camera_id": cam_id,
@@ -152,6 +155,11 @@ class StorageManager:
             "width": int(meta.get("width", 0)),
             "height": int(meta.get("height", 0)),
             "locked": bool(meta.get("locked", False)),
+            "record_mode": str(meta.get("record_mode") or "always"),
+            "has_motion": has_motion,
+            "motion_count": int(meta.get("motion_count", len(motion_events))),
+            "peak_motion_pct": round(float(meta.get("peak_motion_pct", 0.0)), 2),
+            "motion_events": motion_events,
             "has_thumbnail": thumb_path.exists(),
             "video_url": f"/api/recordings/media/{encoded_id}",
             "thumbnail_url": (
@@ -194,6 +202,7 @@ class StorageManager:
     ) -> dict[str, Any]:
         recordings_bytes = sum(c["size_bytes"] for c in clips)
         locked_count = sum(1 for c in clips if c["locked"])
+        motion_clips_count = sum(1 for c in clips if c.get("has_motion"))
 
         try:
             usage = shutil.disk_usage(self.data_dir)
@@ -210,6 +219,7 @@ class StorageManager:
             "recordings_bytes": recordings_bytes,
             "recordings_count": len(clips),
             "locked_count": locked_count,
+            "motion_clips_count": motion_clips_count,
             "max_storage_gb": max_storage_gb,
             "max_retention_days": max_retention_days,
             "disk_total_bytes": disk_total,
@@ -223,6 +233,7 @@ class StorageManager:
         camera_id: str | None = None,
         date: str | None = None,
         starred_only: bool = False,
+        motion_only: bool = False,
         force_refresh: bool = False,
     ) -> list[dict[str, Any]]:
         with self._lock:
@@ -233,6 +244,7 @@ class StorageManager:
                 if (not camera_id or rec["camera_id"] == camera_id)
                 and (not date or rec["date"] == date)
                 and (not starred_only or rec["locked"])
+                and (not motion_only or rec["has_motion"])
             ]
 
     def get_recordings_bundle(
@@ -241,6 +253,7 @@ class StorageManager:
         camera_id: str | None = None,
         date: str | None = None,
         starred_only: bool = False,
+        motion_only: bool = False,
         page: int = 1,
         page_size: int = 25,
         selected_id: str | None = None,
@@ -276,6 +289,7 @@ class StorageManager:
                 if (not camera_id or rec["camera_id"] == camera_id)
                 and (not date or rec["date"] == date)
                 and (not starred_only or rec["locked"])
+                and (not motion_only or rec["has_motion"])
             ]
             safe_page_size = max(1, int(page_size))
             total_count = len(filtered)

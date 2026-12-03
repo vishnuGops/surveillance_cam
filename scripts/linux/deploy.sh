@@ -18,7 +18,7 @@ if [[ -n "${PI_IP:-}" ]]; then  # mDNS (*.local) can be flaky, especially from W
 fi
 
 # Ship only what the server needs (no Windows tray launcher, .ps1 scripts or docs).
-tar -C "$ROOT" -cf - app.py camera.py config.py night_vision.py recorder.py storage.py static \
+tar -C "$ROOT" -cf - app.py camera.py config.py motion.py night_vision.py recorder.py storage.py static \
   -C "$HERE" install.sh eyez.env.example |
   "${SSH[@]}" "$PI_HOST" "mkdir -p ~/$REMOTE_DIR && tar -xf - -C ~/$REMOTE_DIR"
 

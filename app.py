@@ -32,7 +32,7 @@ logger = logging.getLogger("surveillance.app")
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "0.6.2"
+APP_VERSION = "0.8.0"
 
 
 def _install_windows_asyncio_filter() -> None:
@@ -62,6 +62,10 @@ def _install_windows_asyncio_filter() -> None:
 class CameraUpdatePayload(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=60)
     recording: bool | None = None
+    record_mode: str | None = Field(default=None, pattern="^(always|motion|off)$")
+    motion_sensitivity: str | None = Field(
+        default=None, pattern="^(low|medium|high|off)$"
+    )
     night_mode: str | None = Field(default=None, pattern="^(auto|on|off)$")
     enabled: bool | None = None
 
@@ -226,6 +230,8 @@ def create_app(
             cam_id,
             name=payload.name,
             recording=payload.recording,
+            record_mode=payload.record_mode,
+            motion_sensitivity=payload.motion_sensitivity,
             night_mode=payload.night_mode,
             enabled=payload.enabled,
         )
@@ -272,6 +278,7 @@ def create_app(
         camera_id: str | None = Query(default=None),
         date: str | None = Query(default=None),
         starred_only: bool = Query(default=False),
+        motion_only: bool = Query(default=False),
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=25, ge=1, le=100),
         selected_id: str | None = Query(default=None),
@@ -282,6 +289,7 @@ def create_app(
             camera_id=camera_id or None,
             date=date or None,
             starred_only=starred_only,
+            motion_only=motion_only,
             page=page,
             page_size=page_size,
             selected_id=selected_id or None,

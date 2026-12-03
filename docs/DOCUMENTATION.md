@@ -28,7 +28,8 @@
 | File | Responsibility |
 | --- | --- |
 | `app.py` | FastAPI application factory, lifespan hooks, MJPEG streaming endpoints, REST APIs for cameras/recordings/storage, and CLI entrypoint. |
-| `camera.py` | `CameraManager` (USB auto-discovery, Windows friendly name lookup, periodic retention sweep) and `CameraStream` (per-camera capture thread, night vision hook, timestamp HUD, MJPEG encoding, `frame_hooks`). |
+| `camera.py` | `CameraManager` (USB auto-discovery, Windows friendly name lookup, periodic retention sweep) and `CameraStream` (per-camera capture thread, motion detection, night vision hook, timestamp HUD, MJPEG encoding, `frame_hooks`). |
+| `motion.py` | `MotionDetector` — per-camera lightweight EMA frame-differencing motion detector (`160×90` grayscale + `IMREAD_REDUCED_GRAYSCALE_8` DCT decode on Pi, two-speed background model, global lighting-shift guard, persistence & hold). |
 | `night_vision.py` | `NightVisionProcessor` — per-camera low-light software night vision (`auto` / `on` / `off`) with luminance hysteresis, precomputed shadow-lift gamma LUT, `YCrCb` CLAHE contrast, and motion-aware temporal denoising. |
 | `recorder.py` | `LoopRecorder` — isolated per-camera encoder thread converting BGR frames into rotating H.264 MP4 segments, thumbnails, and metadata sidecars. |
 | `storage.py` | `StorageManager` — structured path allocation under `C:\SurveillanceData`, path-traversal validation, clip indexing, star/lock persistence, and two-pass rolling retention cleanup. |
@@ -162,7 +163,7 @@ C:\SurveillanceData\
 | --- | --- | --- |
 | `GET` | `/api/cameras` | Returns all registered cameras with live telemetry, recording timers, storage stats, and settings. |
 | `POST` | `/api/cameras/scan` | Probes USB indices (`0..max_probe_cameras`) and registers any newly connected cameras. |
-| `PATCH` | `/api/cameras/{cam_id}` | Updates camera fields: `name`, `recording`, `night_mode` (`auto\|on\|off`), `enabled`. Persists to `config.json`. |
+| `PATCH` | `/api/cameras/{cam_id}` | Updates camera fields: `name`, `recording`, `record_mode` (`always\|motion\|off`), `motion_sensitivity` (`low\|medium\|high\|off`), `night_mode` (`auto\|on\|off`), `enabled`. Persists to `config.json`. |
 | `GET` | `/api/cameras/{cam_id}/stream` | Live MJPEG stream (`multipart/x-mixed-replace; boundary=frame`). |
 | `GET` | `/api/cameras/{cam_id}/snapshot` | Returns latest JPEG frame. Pass `?save=1` to also archive to `C:\SurveillanceData\snapshots\`. |
 
@@ -170,7 +171,7 @@ C:\SurveillanceData\
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/api/recordings` | Lists finalized clips (newest first, paginated). Query params: `camera_id`, `date` (`YYYY-MM-DD`), `starred_only` (`bool`), `page` (`int`, default `1`), `page_size` (`int`, default `25`), `selected_id`, `refresh` (`bool`). |
+| `GET` | `/api/recordings` | Lists finalized clips (newest first, paginated). Query params: `camera_id`, `date` (`YYYY-MM-DD`), `starred_only` (`bool`), `motion_only` (`bool`), `page` (`int`, default `1`), `page_size` (`int`, default `25`), `selected_id`, `refresh` (`bool`). |
 | `GET` | `/api/recordings/media/{clip_id}` | Serves H.264 `.mp4` with HTTP `206 Partial Content` range support. Pass `?download=1` for attachment download. |
 | `GET` | `/api/recordings/thumb/{clip_id}` | Serves the clip's JPEG preview thumbnail (`Cache-Control: max-age=3600`). |
 | `PATCH` | `/api/recordings/lock/{clip_id}` | Sets `{"locked": true | false}` to star/protect or unprotect a clip. |
@@ -240,6 +241,10 @@ C:\SurveillanceData\
 | `SURVEILLANCE_RECORDER_QUEUE` | `60` (Windows) / `8` (Linux) | Max frames buffered per recorder before frames are dropped. |
 | `SURVEILLANCE_NIGHT_VISION` | `full` (Windows) / `lite` (Linux) | `full` = denoise + gamma + CLAHE; `lite` = gamma lookup only. |
 | `SURVEILLANCE_V4L2_CONTROLS` | `exposure_dynamic_framerate=0` | Linux only: comma-separated `v4l2-ctl -c` controls applied when a camera opens. |
+| `SURVEILLANCE_MOTION_FPS` | `5.0` | Motion detection sampling rate in FPS. |
+| `SURVEILLANCE_MOTION_SENSITIVITY` | `medium` | Default per-camera motion sensitivity (`low`, `medium`, `high`, `off`). |
+| `SURVEILLANCE_MOTION_PREROLL_SECONDS` | `4.0` | Compressed JPEG pre-roll ring buffer duration for `motion` recording mode. |
+| `SURVEILLANCE_MOTION_POSTROLL_SECONDS` | `10.0` | Post-motion recording cooldown before finalizing a clip in `motion` mode. |
 
 ### Raspberry Pi / Linux (`linux-pi` branch)
 
@@ -290,6 +295,11 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
 ---
 
 ## 9. Changelog
+
+### `v0.8.0` — 2026-12-02
+- **EMA Frame-Differencing Motion Detection (`motion.py`, `camera.py`):** Added per-camera `MotionDetector` operating on `160×90` luma (`cv2.IMREAD_REDUCED_GRAYSCALE_8` DCT-scaled decode in Linux `passthrough` mode, `INTER_AREA` downscale in Windows `decode` mode) before night vision and timestamp overlay, with a two-speed EMA background model, uniform illumination/exposure jump guard, startup warmup, persistence debounce, and `low` / `medium` / `high` / `off` sensitivity presets.
+- **Dual Recording Modes + Motion Tagging (`recorder.py`, `config.py`, `storage.py`, `app.py`):** Upgraded `LoopRecorder` to support `record_mode` (`always` / `motion` / `off`) with backward-compatible `recording` boolean sync. Continuous (`always`) loops tag `has_motion`, `motion_count`, `peak_motion_pct`, and `motion_events` in `*.meta.json` and upgrade thumbnails to the peak-motion frame; motion-triggered (`motion`) mode maintains a bounded compressed-JPEG pre-roll ring buffer (4s default) and post-roll cooldown (10s default) drained off the 8-slot Linux queue. Added `motion_only` filter to `GET /api/recordings` and `record_mode` / `motion_sensitivity` to `PATCH /api/cameras/{cam_id}`.
+- **Motion Dashboard UX & Pi Deploy (`static/`, `scripts/linux/deploy.sh`):** Added live `MOTION` & `◎ ARMED · MOT` HUD pills, `REC:24/7 → REC:MOT → REC:OFF` and `MD:MED/HI/LOW/OFF` card buttons, `⚡ MOTION` archive filter, clip `MOT` thumbnail badges, and clickable jump-to-motion timestamp chips in the Recordings theater. Added `motion.py` to `scripts/linux/deploy.sh`.
 
 ### `v0.7.2` — 2026-12-01
 - **Scroll to Video Preview on Recording Select (`static/app.js`, `static/styles.css`):** Clicking any clip row in `#clip-list` now smoothly scrolls `.theater-card` into view (`scroll-margin-block-start: 0.75rem`, respecting `prefers-reduced-motion`) whenever the video preview is off-screen, while keeping desktop layout steady when the player is already fully visible.

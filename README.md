@@ -1,6 +1,6 @@
 # EYEz
 
-**A self-hosted security camera recorder for ordinary USB webcams.** Plug in a webcam, and EYEz records it around the clock in 5-minute clips, shows it live in your browser, and lets you watch from your phone anywhere through Tailscale. It runs on a Windows PC or a Raspberry Pi, with no cloud account and no subscription.
+**A self-hosted security camera recorder for ordinary USB webcams.** Plug in a webcam, and EYEz records it around the clock in 5-minute clips — or only when motion is detected — shows it live in your browser, and lets you watch from your phone anywhere through Tailscale. It runs on a Windows PC or a Raspberry Pi, with no cloud account and no subscription.
 
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
@@ -18,6 +18,7 @@
 - [Features](#features)
 - [Screenshots](#screenshots)
 - [How it works](#how-it-works)
+- [Motion detection](#motion-detection)
 - [Quick start: Raspberry Pi](#quick-start-raspberry-pi)
 - [Quick start: Windows](#quick-start-windows)
 - [Watch from anywhere with Tailscale](#watch-from-anywhere-with-tailscale)
@@ -33,11 +34,12 @@
 | | |
 |---|---|
 | 🎥 **Live view** | Every camera in a grid; click one to focus it full width. Works on a phone. |
-| ⏺️ **24/7 recording** | Continuous 5-minute H.264 MP4 clips that play in any browser. Uses the Pi's hardware encoder on a Raspberry Pi. |
-| 🗂️ **Recordings browser** | Filter by camera or date, scrub, play at 0.5×–4×, step to the previous or next clip, download, or bulk-delete. |
+| ⏺️ **24/7 or motion recording** | Continuous 5-minute H.264 MP4 loops or motion-triggered clips with 4s pre-roll and 10s post-roll. Uses the Pi's hardware encoder on a Raspberry Pi. |
+| 🗂️ **Recordings browser** | Filter by camera, date, ★ locked, or ⚡ motion; jump straight to motion timestamps; scrub, play at 0.5×–4×, download, or bulk-delete. |
 | ⭐ **Protect clips** | Star a clip and it is never deleted, either automatically or by accident. |
 | 🧹 **Automatic cleanup** | Keeps recordings under a size cap and an age limit (for example 40 GB / 7 days), oldest first. |
 | 🌙 **Night vision** | Brightens dark scenes automatically, with hysteresis so flickering lights don't toggle it. |
+| ⚡ **Motion detection** | Lightweight EMA frame-differencing detector (`low` / `medium` / `high` / `off`). Supports both 24/7 tagged loops with jump-to-motion timestamps & thumbnails and motion-triggered recording (`REC:24/7` / `REC:MOT` / `REC:OFF`) with pre-roll and post-roll. |
 | 🔌 **Plug and play** | Finds USB webcams on its own and remembers their names and settings across restarts. On Linux they're matched by device ID, so moving one to another USB port is fine. |
 | 🔒 **Private by default** | Listens on `127.0.0.1` only. Remote access goes through your own Tailscale network, never the public internet. |
 | ♻️ **Runs unattended** | Starts at boot and restarts itself if it crashes: a systemd service on the Pi, a tray app with a watchdog on Windows. |
@@ -46,13 +48,13 @@
 
 ## Screenshots
 
-**Recordings:** pick a clip from the archive, scrub through it, and star the ones to keep.
+**Recordings:** filter by camera, date, ★ locked, or ⚡ motion, jump straight to detected motion timestamps, scrub, and star clips to keep.
 
 ![Recordings tab](docs/images/recordings.png)
 
 <table>
   <tr>
-    <td width="68%"><b>Camera grid</b>: one card per camera, with recording progress, resolution and frame rate.<br><br><img src="docs/images/cameras-grid.png" alt="Camera grid"></td>
+    <td width="68%"><b>Camera grid</b>: live <code>MOTION</code> alerts, <code>◎ ARMED · MOT</code> standby, recording mode &amp; sensitivity controls per camera.<br><br><img src="docs/images/cameras-grid.png" alt="Camera grid"></td>
     <td width="32%"><b>On a phone</b><br><br><img src="docs/images/mobile.png" alt="EYEz on a phone"></td>
   </tr>
 </table>
@@ -69,8 +71,10 @@
 flowchart LR
     cam["USB webcam"] -->|MJPEG| cap["Capture thread<br/>(one per camera)"]
     cap -->|live frames| live["Live view<br/>MJPEG stream"]
-    cap -->|frames to record| rec["Recorder thread<br/>H.264 encode"]
-    rec --> clips[("5-minute MP4 clips<br/>+ thumbnails")]
+    cap -->|"5 FPS (160x90 luma)"| mot["EMA motion detector<br/>+ 4s JPEG pre-roll"]
+    mot -->|"motion tags / triggers"| rec["Recorder thread<br/>H.264 encode"]
+    cap -->|frames to record| rec
+    rec --> clips[("MP4 clips + peak thumbnails<br/>+ motion metadata")]
     clips --> ret["Cleanup<br/>size + age limits"]
     live --> api["EYEz server<br/>127.0.0.1:8000"]
     clips --> api
@@ -80,9 +84,31 @@ flowchart LR
 
 - Each camera has **one capture thread**, so any number of browser tabs can watch it without fighting over the device.
 - Recording runs on its **own thread**, so encoding never slows down live view.
+- On a Raspberry Pi, live view passes camera MJPEG bytes straight through and motion detection uses `libjpeg-turbo`'s 1/8th-scale DCT grayscale decode (`160×90`) at 5 FPS, keeping CPU overhead under ~0.5% per camera.
 - Clips are written as `.part.mp4` and renamed when complete, so the archive never lists a half-written file, even after a power cut.
 
 Design decisions, the full API and the changelog are in [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md).
+
+---
+
+## Motion detection
+
+Every camera runs an **EMA (exponential moving average) frame-differencing** detector (`motion.py`) at 5 FPS before night vision and the timestamp overlay, so auto night-vision switches and ticking clock text never cause false triggers.
+
+```mermaid
+flowchart LR
+    idle["◎ ARMED · MOT<br/>4s compressed JPEG pre-roll"] -->|"2-frame EMA trigger<br/>(5 FPS, 160x90 luma)"| active["● REC · MOTION<br/>Flush pre-roll + encode H.264"]
+    active -->|"peak motion score"| thumb["Upgrade .jpg thumbnail<br/>to peak-motion frame"]
+    active -->|"10s post-roll<br/>after motion ends"| done["Save .mp4 + .meta.json<br/>with JUMP TO MOTION times"]
+```
+
+Click the **recording button** on any camera card to cycle modes (`● REC:24/7` → `◎ REC:MOT` → `REC:OFF`), and click **`MD:MED`** to cycle sensitivity (`MD:MED` → `MD:HI` → `MD:LOW` → `MD:OFF`):
+
+| Mode | Button | What it records | Motion features |
+|---|---|---|---|
+| **Continuous + Tagged** *(default)* | `● REC:24/7` | Continuous 5-minute H.264 loops around the clock | Tags `has_motion` + clickable `JUMP TO MOTION` timestamps in `*.meta.json`, upgrades clip thumbnail to peak motion, live `MOTION` pill |
+| **Motion-Triggered** | `◎ REC:MOT` | Waits in `◎ ARMED · MOT` standby; records only when motion triggers | Prepends **4s pre-roll** from RAM (`~8–10 MB`/cam), records until **10s post-roll** after motion stops, publishes clip immediately |
+| **Off** | `REC:OFF` | No recording (live view stays active) | Live `MOTION` HUD badge still works unless sensitivity is set to `MD:OFF` |
 
 ---
 
@@ -177,7 +203,7 @@ Then open `https://<machine-name>.<your-tailnet>.ts.net:8443` on any device sign
 
 ## Settings
 
-Most day-to-day settings (storage cap, retention, clip length, camera names, night vision, recording on/off) are changed **in the web UI** and saved to `config.json`. The environment variables below set the defaults. On the Pi they go in `~/eyez/eyez.env`; on Windows they can also be passed as `app.py` flags (`--max-storage-gb`, `--max-days`, `--segment-seconds`, `--port`, ...).
+Most day-to-day settings (storage cap, retention, clip length, camera names, night vision, recording mode, and motion sensitivity) are changed **in the web UI** and saved to `config.json`. The environment variables below set the defaults. On the Pi they go in `~/eyez/eyez.env`; on Windows they can also be passed as `app.py` flags (`--max-storage-gb`, `--max-days`, `--segment-seconds`, `--port`, ...).
 
 | Variable | Windows default | Pi default | What it does |
 |---|---|---|---|
@@ -190,6 +216,10 @@ Most day-to-day settings (storage cap, retention, clip length, camera names, nig
 | `SURVEILLANCE_LIVE_FPS` | every frame | `10` | Frames per second sent to each live viewer |
 | `SURVEILLANCE_HW_BITRATE_KBPS` | n/a | `1200` | Pi hardware encoder bitrate |
 | `SURVEILLANCE_NIGHT_VISION` | `full` | `lite` | Night vision strength (`lite` is cheaper on CPU) |
+| `SURVEILLANCE_MOTION_FPS` | `5` | `5` | Motion analysis sample rate (FPS) |
+| `SURVEILLANCE_MOTION_SENSITIVITY` | `medium` | `medium` | Default motion sensitivity (`low`, `medium`, `high`, `off`) |
+| `SURVEILLANCE_MOTION_PREROLL_SECONDS` | `4` | `4` | Pre-roll ring buffer (seconds) for motion-triggered recording |
+| `SURVEILLANCE_MOTION_POSTROLL_SECONDS` | `10` | `10` | Post-motion cooldown (seconds) before closing a motion clip |
 | `SURVEILLANCE_HOST` / `PORT` | `127.0.0.1` / `8000` | same | Where the server listens. Keep it on `127.0.0.1` |
 
 <details>
@@ -214,8 +244,8 @@ The full list (including `SURVEILLANCE_PIPELINE`, `SURVEILLANCE_ENCODER` and `SU
     └── cam-0/
         └── 2026-11-30/
             ├── 09-20-00.mp4       # 5-minute clip, plays in any browser
-            ├── 09-20-00.jpg       # thumbnail
-            └── 09-20-00.meta.json # times, size, starred or not
+            ├── 09-20-00.jpg       # thumbnail (peak-motion frame when motion occurs)
+            └── 09-20-00.meta.json # times, size, motion timestamps, starred or not
 ```
 
 ---
@@ -242,6 +272,7 @@ The full list (including `SURVEILLANCE_PIPELINE`, `SURVEILLANCE_ENCODER` and `SU
 | `recorder.py` | Encodes frames into rotating H.264 MP4 clips and thumbnails |
 | `storage.py` | File layout, the clip index, starring, and cleanup |
 | `night_vision.py` | Low-light enhancement |
+| `motion.py` | Lightweight EMA frame-differencing motion detector |
 | `config.py` | Settings and `config.json` |
 | `static/` | The web dashboard (plain HTML/CSS/JS, bundled Iosevka font) |
 | `eyez_service.py` | Windows tray app and watchdog |
