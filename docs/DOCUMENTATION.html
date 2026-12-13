@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="doc-source-sha256" content="f5c1620f8df82c3cb786fe1f8d1b3bec349eedd38dc924d0c1ba42c0761cebdc" />
+    <meta name="doc-source-sha256" content="78c3ee5aaa303d5e8ff541a179c841a1cd1cdee67123c2a9da14e1caff620040" />
     <title>EYEz — Project &amp; Architecture Documentation</title>
     <style>
       :root {
@@ -391,7 +391,7 @@
 </nav>
         <div class="sync-meta">
           Synced from DOCUMENTATION.md<br />
-          SHA-256: f5c1620f8df8
+          SHA-256: 78c3ee5aaa30
         </div>
       </aside>
 
@@ -780,6 +780,11 @@
 <td>Latest JPEG snapshot of the first registered camera.</td>
 </tr>
 <tr>
+<td><code>GET</code> / <code>POST</code></td>
+<td><code>/api/backup/report</code></td>
+<td>Last clip backup result (<code>copied</code>, <code>failed</code>, <code>error</code>, <code>received_at</code>, <code>last_success_at</code>), stored in <code>backup-report.json</code>. Posted by <code>scripts/backup_clips.py --report</code>, read by <code>notify.py</code>.</td>
+</tr>
+<tr>
 <td><code>GET</code></td>
 <td><code>/api/status</code></td>
 <td>Summary status (<code>cameras_total</code>, <code>cameras_online</code>, <code>cameras_recording</code>, <code>storage</code>).</td>
@@ -976,6 +981,7 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
 <h2 id="9-changelog">9. Changelog</h2>
 <h3 id="unreleased">Unreleased</h3>
 <ul>
+<li><strong>Clip backup (<code>scripts/backup_clips.py</code>):</strong> Stdlib-only script run on a second machine; pulls clips through <code>GET /api/recordings</code> and <code>/api/recordings/media/{id}</code>, verifies size, writes via <code>.part</code> + rename, validates ids before using them as paths, and applies its own age and size limits. <code>--report</code> posts the result to <code>POST /api/backup/report</code>; <code>notify.py</code> forwards it to Telegram (silently when it worked) and warns when none arrived by <code>NOTIFY_BACKUP_BY</code>.</li>
 <li><strong>Telegram alerts (<code>notify.py</code>, <code>scripts/linux/install_notify.sh</code>):</strong> Separate stdlib-only <code>eyez-notify</code> systemd service that polls <code>GET /api/cameras</code> every 2 s. Sends a snapshot when <code>events_detected</code> rises (120 s cooldown per camera, events in between are summed into the next alert) and reports camera, EYEz, recorder, recording-off, Pi restart and under-voltage problems. Reported problems, snooze and the paired chat persist in <code>/var/lib/eyez-notify</code>. Pairing uses a one-time 6-digit code from the service log; only the paired private chat is answered. Configured in the git-ignored <code>scripts/linux/notify.env</code>; <code>deploy.sh --notify</code> deploys it without restarting EYEz.</li>
 </ul>
 <h3 id="v080-2026-12-02"><code>v0.8.0</code> — 2026-12-02</h3>

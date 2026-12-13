@@ -7,6 +7,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 import hmac
+import json
 import logging
 import os
 from pathlib import Path
@@ -76,6 +77,12 @@ class LockPayload(BaseModel):
 
 class BulkDeletePayload(BaseModel):
     ids: list[str] = Field(default_factory=list, min_length=1, max_length=2000)
+
+
+class BackupReportPayload(BaseModel):
+    copied: int = Field(default=0, ge=0, le=1_000_000)
+    failed: int = Field(default=0, ge=0, le=1_000_000)
+    error: str = Field(default="", max_length=200)
 
 
 class StorageSettingsPayload(BaseModel):
@@ -420,6 +427,37 @@ def create_app(
             max_retention_days=cfg.max_retention_days,
         )
         return {"cleanup": cleanup, "storage": stats}
+
+    # ------------------------------------------------------------------
+    # Clip backup reports (scripts/backup_clips.py --report, read by notify.py)
+    # ------------------------------------------------------------------
+    backup_file = cfg.data_dir / "backup-report.json"
+
+    def _read_backup_report() -> dict | None:
+        try:
+            report = json.loads(backup_file.read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        return report if isinstance(report, dict) else None
+
+    @app.get("/api/backup/report")
+    def get_backup_report() -> dict:
+        return {"report": _read_backup_report()}
+
+    @app.post("/api/backup/report")
+    def post_backup_report(payload: BackupReportPayload) -> dict:
+        now = datetime.now().isoformat(timespec="seconds")
+        ok = not payload.failed and not payload.error
+        previous = _read_backup_report() or {}
+        report = {
+            **payload.model_dump(),
+            "received_at": now,
+            "last_success_at": now if ok else previous.get("last_success_at"),
+        }
+        tmp = backup_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(report), "utf-8")
+        os.replace(tmp, backup_file)
+        return {"report": report}
 
     # ------------------------------------------------------------------
     # Legacy v1 convenience aliases (first camera)

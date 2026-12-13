@@ -231,6 +231,7 @@ Wi-Fi. Stop them with `sudo systemctl disable --now eyez-notify`.
 | `TELEGRAM_BOT_TOKEN` | | The token from @BotFather. Required, and secret |
 | `EYEZ_PUBLIC_URL` | | Address behind the **Open EYEz** button, such as your Tailscale URL |
 | `NOTIFY_COOLDOWN_SECONDS` | `120` | Least time between motion alerts per camera |
+| `NOTIFY_BACKUP_BY` | | Time such as `04:30`: warn if no [clip backup](#copy-clips-to-another-computer) has reported by then |
 
 ---
 
@@ -290,6 +291,22 @@ The full list (including `SURVEILLANCE_PIPELINE`, `SURVEILLANCE_ENCODER` and `SU
             └── 09-20-00.meta.json # times, size, motion timestamps, starred or not
 ```
 
+### Copy clips to another computer
+
+`scripts/backup_clips.py` keeps a second copy of your clips, so a stolen camera machine or a dead SD card doesn't take
+them all. Run it on the **other** computer (Python 3.11+, nothing to install), on a schedule such as once a night:
+
+```bash
+python backup_clips.py --url https://<machine-name>.<your-tailnet>.ts.net:8443 --dest /path/to/EYEz --days 30 --max-gb 100
+```
+
+That computer fetches the clips, so the camera machine never holds a password for it. Clips already copied are skipped,
+and copies past the age or size limit are deleted, oldest first. Deleting a clip in EYEz does not delete its copy, and
+starred clips are not exempt from the limits.
+
+Add `--report` and it tells EYEz how it went. With [Telegram alerts](#telegram-alerts) set up, you get a silent message
+when it worked and a normal one when clips failed. Set `NOTIFY_BACKUP_BY` to also hear when no report arrived at all.
+
 ---
 
 ## Troubleshooting
@@ -321,6 +338,7 @@ The full list (including `SURVEILLANCE_PIPELINE`, `SURVEILLANCE_ENCODER` and `SU
 | `config.py` | Settings and `config.json` |
 | `static/` | The web dashboard (plain HTML/CSS/JS, bundled Iosevka font) |
 | `eyez_service.py` | Windows tray app and watchdog |
+| `scripts/backup_clips.py` | Copies clips to another computer, run from there |
 | `scripts/*.ps1` | Windows autostart, status and Tailscale setup |
 | `scripts/linux/` | Raspberry Pi / Linux deploy and install |
 | `tests/` | Tests: `python -m pytest tests` |

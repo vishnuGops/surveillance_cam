@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import threading
@@ -59,8 +59,13 @@ class Rig:
     def restart(self):
         self.state = notify.State(self.path)
         self.w = notify.Watcher(
-            self.state, lambda t, p=None: self.sent.append((t, p)), self.snap, 120
+            self.state, self.send, self.snap, 120, time(4, 30)
         )
+        self.silent = []
+
+    def send(self, text, photo=None, silent=False):
+        self.sent.append((text, photo))
+        self.silent.append(silent)
 
     def snap(self, _cam):
         self.shots += 1
@@ -160,6 +165,37 @@ def test_restart_and_low_power(rig):
     assert check("b", None, 200000) == []
 
 
+def report(when, **values):
+    return {"received_at": when, "copied": 0, "failed": 0, "error": "", **values}
+
+
+def test_backup_reports_are_passed_on_once(rig):
+    def check(rep, day, hour, minute=0):
+        n = len(rig.sent)
+        rig.w.backup(rep, datetime(2026, 12, day, hour, minute))
+        return [t for t, _ in rig.sent[n:]]
+
+    assert check(None, 13, 13) == []  # switched on in the afternoon: last night is not judged
+    good = report("2026-12-14T01:02:00", copied=12)
+    assert check(good, 14, 1, 3) == ["✅ Backup done: 12 clips copied"]
+    assert rig.silent[-1] is True
+    rig.restart()
+    assert check(good, 14, 1, 4) == []
+    assert check(good, 14, 4, 30) == []  # on time
+    assert check(good, 15, 4, 29) == []
+    assert "didn't report" in check(good, 15, 4, 30)[0]
+    assert rig.silent[-1] is False
+    assert check(good, 15, 9) == []  # said once
+    late = report("2026-12-15T09:30:00")
+    assert check(late, 15, 9, 31) == ["✅ Backup done: no new clips"]
+    bad = report("2026-12-16T01:05:00", copied=10, failed=2)
+    assert check(bad, 16, 1, 6) == ["🟠 Backup incomplete: 10 copied, 2 failed"]
+    assert rig.silent[-1] is False
+    assert check(bad, 16, 5) == []  # it did report
+    worse = report("2026-12-17T01:05:00", error="less than 20 GB free, not copying")
+    assert check(worse, 17, 1, 6) == ["🔴 Backup failed: less than 20 GB free, not copying"]
+
+
 class FakeEyez:
     def __init__(self):
         self.data = answer()
@@ -169,6 +205,9 @@ class FakeEyez:
 
     def snapshot(self, _cam):
         return b"now"
+
+    def backup(self):
+        return True, {"last_success_at": "2026-12-13T01:02:00"}
 
 
 class Box:
@@ -226,6 +265,7 @@ def test_buttons(rig):
     assert "off until 7:00 AM" in say(chat, notify.STATUS)[0][0]
     say(chat, notify.RESUME)
     status = say(chat, "hello?")[0][0]
+    assert "Last good backup: Sun 1:02 AM" in status
     assert "watching" in status and "5 of 40 GB" in status and "alerts: on" in status
     chat.eyez.data = None
     assert "not responding" in say(chat, notify.PHOTO)[0][0]

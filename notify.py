@@ -8,6 +8,7 @@ Settings come from the environment (notify.env, see scripts/linux/notify.env.exa
   EYEZ_URL                  local EYEz address (default http://127.0.0.1:8000)
   EYEZ_PUBLIC_URL           optional link for the "Open EYEz" button, e.g. the Tailscale address
   NOTIFY_COOLDOWN_SECONDS   least time between motion alerts per camera (default 120)
+  NOTIFY_BACKUP_BY          optional HH:MM; warn when no clip backup has reported by then
 
 Pairing: until a chat is paired, the service logs a 6-digit code. The first private chat that sends
 the bot that code becomes its owner; everyone else is ignored from then on.
@@ -16,7 +17,7 @@ the bot that code becomes its owner; everyone else is ignored from then on.
 from __future__ import annotations
 
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import datetime, time as day_time, timedelta
 import hmac
 import json
 import logging
@@ -42,6 +43,7 @@ RECORDER_GRACE = 60.0
 OFF_GRACE = 20.0  # the web UI's REC button passes through OFF on its way to another mode
 POWER_EVERY = 24 * 3600.0
 MORNING_HOUR = 7
+BACKUP_WINDOW = timedelta(hours=6)  # a report this long before NOTIFY_BACKUP_BY still counts
 PAIR_ATTEMPTS = 5
 COMMAND_MAX_AGE = 120  # ignore commands sent while the service was not running
 
@@ -183,15 +185,15 @@ class Outbox:
             else None
         )
         # Photos are ~200 KB each, so a long outage keeps only the newest messages.
-        self.items: deque[tuple[str, bytes | None]] = deque(maxlen=40)
+        self.items: deque[tuple[str, bytes | None, bool]] = deque(maxlen=40)
         self.ready = threading.Condition()
 
-    def add(self, text: str, photo: bytes | None = None) -> None:
+    def add(self, text: str, photo: bytes | None = None, silent: bool = False) -> None:
         with self.ready:
-            self.items.append((text, photo))
+            self.items.append((text, photo, silent))
             self.ready.notify()
 
-    def _deliver(self, text: str, photo: bytes | None) -> None:
+    def _deliver(self, text: str, photo: bytes | None, silent: bool) -> None:
         chat = self.state.get("chat_id")
         if photo:
             self.api.call(
@@ -203,7 +205,11 @@ class Outbox:
             )
         else:
             self.api.call(
-                "sendMessage", chat_id=chat, text=text, reply_markup=KEYBOARD
+                "sendMessage",
+                chat_id=chat,
+                text=text,
+                reply_markup=KEYBOARD,
+                disable_notification=silent or None,
             )
 
     def run(self) -> None:
@@ -245,9 +251,10 @@ class Watcher:
         send: Callable[..., None],
         snapshot: Callable[[str], bytes | None],
         cooldown: float = 120.0,
+        backup_by: day_time | None = None,
     ) -> None:
         self.state, self.send, self.snapshot = state, send, snapshot
-        self.cooldown = cooldown
+        self.cooldown, self.backup_by = cooldown, backup_by
         self.since: dict[str, float] = {}  # problem -> when it was first seen
         self.counts: dict[str, int] = {}  # camera -> events_detected last seen
         self.pending: dict[str, dict[str, Any]] = {}
@@ -389,6 +396,36 @@ class Watcher:
             self.state.set(power_seen=True)
 
 
+    def backup(self, report: dict[str, Any] | None, now: datetime) -> None:
+        """Pass on each new backup report, and say so when one is overdue.
+
+        Call only when EYEz answered; report is None when there has never been one.
+        """
+        if report and report["received_at"] != self.state.get("backup_seen"):
+            self.state.set(backup_seen=report["received_at"])
+            copied, failed = report.get("copied", 0), report.get("failed", 0)
+            if report.get("error"):
+                self.send(f"🔴 Backup failed: {report['error']}")
+            elif failed:
+                self.send(f"🟠 Backup incomplete: {copied} copied, {failed} failed")
+            else:
+                new = f"{copied} clip{'' if copied == 1 else 's'} copied" if copied else "no new clips"
+                self.send(f"✅ Backup done: {new}", silent=True)
+        if self.backup_by is None:
+            return
+        today = now.date().isoformat()
+        checked = self.state.get("backup_checked")
+        if checked is None:  # just switched on: the first night it can judge is the next one
+            self.state.set(backup_checked=today)
+            return
+        due = datetime.combine(now.date(), self.backup_by)
+        if checked == today or now < due:
+            return
+        self.state.set(backup_checked=today)
+        if not report or datetime.fromisoformat(report["received_at"]) < due - BACKUP_WINDOW:
+            self.send("🔴 No backup last night: the other computer didn't report in")
+
+
 # --- EYEz ----------------------------------------------------------------------
 
 
@@ -406,6 +443,11 @@ class Eyez:
     def cameras(self) -> dict[str, Any] | None:
         raw = self._get("/api/cameras")
         return json.loads(raw) if raw else None
+
+    def backup(self) -> tuple[bool, dict[str, Any] | None]:
+        """(did EYEz answer, last backup report if any)"""
+        raw = self._get("/api/backup/report")
+        return (True, json.loads(raw)["report"]) if raw else (False, None)
 
     def snapshot(self, cam_id: str) -> bytes | None:
         return self._get(f"/api/cameras/{urllib.parse.quote(cam_id)}/snapshot")
@@ -502,6 +544,13 @@ class Chat:
         st = data["storage"]
         used = st["recordings_bytes"] / 1024**3
         lines.append(f"Storage: {used:.0f} of {st['max_storage_gb']:.0f} GB")
+        _, report = self.eyez.backup()
+        if report:
+            good = report.get("last_success_at")
+            if good:
+                t = datetime.fromisoformat(good)
+                good = f"{t:%a} {clock(t)}"
+            lines.append(f"Last good backup: {good or 'none yet'}")
         until = self.state.get("snooze_until", 0)
         lines.append(
             f"Motion alerts: off until {clock(datetime.fromtimestamp(until))}"
@@ -569,7 +618,14 @@ def main() -> None:
     eyez = Eyez(os.environ.get("EYEZ_URL", "http://127.0.0.1:8000"))
     outbox = Outbox(api, state, os.environ.get("EYEZ_PUBLIC_URL", "").strip())
     cooldown = float(os.environ.get("NOTIFY_COOLDOWN_SECONDS", "120"))
-    watcher = Watcher(state, outbox.add, eyez.snapshot, cooldown)
+    by = os.environ.get("NOTIFY_BACKUP_BY", "").strip()
+    watcher = Watcher(
+        state,
+        outbox.add,
+        eyez.snapshot,
+        cooldown,
+        day_time.fromisoformat(by) if by else None,
+    )
     chat = Chat(state, outbox, eyez)
     threading.Thread(target=listen, args=(api, chat), name="listen", daemon=True).start()
     if state.get("chat_id") is None:
@@ -586,6 +642,9 @@ def main() -> None:
             if mono - checked >= 30:
                 checked = mono
                 watcher.machine(boot_id(), throttled(), datetime.now())
+                answered, report = eyez.backup()
+                if answered:
+                    watcher.backup(report, datetime.now())
         except Exception:  # an answer we cannot read must not stop the alerts
             log.exception("check")
         time.sleep(max(0.0, POLL_SECONDS - (time.monotonic() - mono)))

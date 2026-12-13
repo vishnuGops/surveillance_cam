@@ -192,6 +192,7 @@ C:\SurveillanceData\
 | --- | --- | --- |
 | `GET` | `/video_feed` | MJPEG stream of the first registered camera. |
 | `GET` | `/snapshot` | Latest JPEG snapshot of the first registered camera. |
+| `GET` / `POST` | `/api/backup/report` | Last clip backup result (`copied`, `failed`, `error`, `received_at`, `last_success_at`), stored in `backup-report.json`. Posted by `scripts/backup_clips.py --report`, read by `notify.py`. |
 | `GET` | `/api/status` | Summary status (`cameras_total`, `cameras_online`, `cameras_recording`, `storage`). |
 
 ---
@@ -297,6 +298,7 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
 ## 9. Changelog
 
 ### Unreleased
+- **Clip backup (`scripts/backup_clips.py`):** Stdlib-only script run on a second machine; pulls clips through `GET /api/recordings` and `/api/recordings/media/{id}`, verifies size, writes via `.part` + rename, validates ids before using them as paths, and applies its own age and size limits. `--report` posts the result to `POST /api/backup/report`; `notify.py` forwards it to Telegram (silently when it worked) and warns when none arrived by `NOTIFY_BACKUP_BY`.
 - **Telegram alerts (`notify.py`, `scripts/linux/install_notify.sh`):** Separate stdlib-only `eyez-notify` systemd service that polls `GET /api/cameras` every 2 s. Sends a snapshot when `events_detected` rises (120 s cooldown per camera, events in between are summed into the next alert) and reports camera, EYEz, recorder, recording-off, Pi restart and under-voltage problems. Reported problems, snooze and the paired chat persist in `/var/lib/eyez-notify`. Pairing uses a one-time 6-digit code from the service log; only the paired private chat is answered. Configured in the git-ignored `scripts/linux/notify.env`; `deploy.sh --notify` deploys it without restarting EYEz.
 
 ### `v0.8.0` — 2026-12-02
