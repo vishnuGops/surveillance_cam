@@ -7,3 +7,5 @@ recordings/
 snapshots/
 scripts/linux/deploy.env
 eyez.env
+notify.env
+notify-state.json

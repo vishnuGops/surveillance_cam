@@ -201,6 +201,25 @@ Then open `https://<machine-name>.<your-tailnet>.ts.net:8443` on any device sign
 
 ---
 
+## Telegram alerts
+
+On a Raspberry Pi, EYEz can message you when something happens:
+
+- **Motion:** a photo with the time, at most one every 2 minutes per camera. Motion in between is added to the next alert.
+- **Problems:** camera offline, EYEz not responding, recording failing or switched off, Pi restarted, weak power supply. Outages are sent once when they start and once when they end.
+- **Buttons:** Photo now, Status, Snooze 1 hour, Until morning, Alerts on. Snooze only pauses motion alerts.
+
+Set it up:
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and pick a name.
+2. `cp scripts/linux/notify.env.example scripts/linux/notify.env` and paste the token into it. The file is git-ignored.
+3. Run `scripts/linux/deploy.sh --notify`. EYEz keeps recording while this installs.
+4. Open your bot, press **Start**, and send it the 6-digit code the deploy printed. The bot then only answers you.
+
+Photos go through Telegram's servers, and bot chats are not end-to-end encrypted. The alerts run as a separate
+service (`eyez-notify`), so they cannot disturb recording. They cannot tell you that the Pi itself lost power or
+Wi-Fi. Stop them with `sudo systemctl disable --now eyez-notify`.
+
 ## Settings
 
 Most day-to-day settings (storage cap, retention, clip length, camera names, night vision, recording mode, and motion sensitivity) are changed **in the web UI** and saved to `config.json`. The environment variables below set the defaults. On the Pi they go in `~/eyez/eyez.env`; on Windows they can also be passed as `app.py` flags (`--max-storage-gb`, `--max-days`, `--segment-seconds`, `--port`, ...).

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="doc-source-sha256" content="9afeb2325797779c3a859a0b2705b533ac5b92326b8e88c7a54a3af755398f82" />
+    <meta name="doc-source-sha256" content="f5c1620f8df82c3cb786fe1f8d1b3bec349eedd38dc924d0c1ba42c0761cebdc" />
     <title>EYEz — Project &amp; Architecture Documentation</title>
     <style>
       :root {
@@ -366,6 +366,7 @@
 <li><a href="#7-web-dashboard-guide">7. Web Dashboard Guide</a></li>
 <li><a href="#8-keeping-docs-in-sync">8. Keeping Docs in Sync</a></li>
 <li><a href="#9-changelog">9. Changelog</a><ul>
+<li><a href="#unreleased">Unreleased</a></li>
 <li><a href="#v080-2026-12-02">v0.8.0 — 2026-12-02</a></li>
 <li><a href="#v072-2026-12-01">v0.7.2 — 2026-12-01</a></li>
 <li><a href="#v071-2026-12-01">v0.7.1 — 2026-12-01</a></li>
@@ -390,7 +391,7 @@
 </nav>
         <div class="sync-meta">
           Synced from DOCUMENTATION.md<br />
-          SHA-256: 9afeb2325797
+          SHA-256: f5c1620f8df8
         </div>
       </aside>
 
@@ -973,6 +974,10 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
 </code></pre>
 <hr />
 <h2 id="9-changelog">9. Changelog</h2>
+<h3 id="unreleased">Unreleased</h3>
+<ul>
+<li><strong>Telegram alerts (<code>notify.py</code>, <code>scripts/linux/install_notify.sh</code>):</strong> Separate stdlib-only <code>eyez-notify</code> systemd service that polls <code>GET /api/cameras</code> every 2 s. Sends a snapshot when <code>events_detected</code> rises (120 s cooldown per camera, events in between are summed into the next alert) and reports camera, EYEz, recorder, recording-off, Pi restart and under-voltage problems. Reported problems, snooze and the paired chat persist in <code>/var/lib/eyez-notify</code>. Pairing uses a one-time 6-digit code from the service log; only the paired private chat is answered. Configured in the git-ignored <code>scripts/linux/notify.env</code>; <code>deploy.sh --notify</code> deploys it without restarting EYEz.</li>
+</ul>
 <h3 id="v080-2026-12-02"><code>v0.8.0</code> — 2026-12-02</h3>
 <ul>
 <li><strong>EMA Frame-Differencing Motion Detection (<code>motion.py</code>, <code>camera.py</code>):</strong> Added per-camera <code>MotionDetector</code> operating on <code>160×90</code> luma (<code>cv2.IMREAD_REDUCED_GRAYSCALE_8</code> DCT-scaled decode in Linux <code>passthrough</code> mode, <code>INTER_AREA</code> downscale in Windows <code>decode</code> mode) before night vision and timestamp overlay, with a two-speed EMA background model, uniform illumination/exposure jump guard, startup warmup, persistence debounce, and <code>low</code> / <code>medium</code> / <code>high</code> / <code>off</code> sensitivity presets.</li>
