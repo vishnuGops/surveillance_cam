@@ -1,6 +1,6 @@
 # EYEz
 
-**A self-hosted security camera recorder for ordinary USB webcams.** Plug in a webcam, and EYEz records it around the clock in 5-minute clips — or only when motion is detected — shows it live in your browser, and lets you watch from your phone anywhere through Tailscale. It runs on a Windows PC or a Raspberry Pi, with no cloud account and no subscription.
+**A self-hosted security camera recorder for ordinary USB webcams.** Plug in a webcam, and EYEz records it around the clock in 5-minute clips — or only when motion is detected — shows it live in your browser, and lets you watch from your phone anywhere through Tailscale. On a Raspberry Pi it can also send you a Telegram photo when something moves. It runs on a Windows PC or a Raspberry Pi, with no cloud account and no subscription.
 
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
@@ -22,6 +22,8 @@
 - [Quick start: Raspberry Pi](#quick-start-raspberry-pi)
 - [Quick start: Windows](#quick-start-windows)
 - [Watch from anywhere with Tailscale](#watch-from-anywhere-with-tailscale)
+- [Telegram alerts](#telegram-alerts)
+- [Status screen](#status-screen)
 - [Settings](#settings)
 - [Where recordings go](#where-recordings-go)
 - [Troubleshooting](#troubleshooting)
@@ -40,6 +42,7 @@
 | 🧹 **Automatic cleanup** | Keeps recordings under a size cap and an age limit (for example 40 GB / 7 days), oldest first. |
 | 🌙 **Night vision** | Brightens dark scenes automatically, with hysteresis so flickering lights don't toggle it. |
 | ⚡ **Motion detection** | Lightweight EMA frame-differencing detector (`low` / `medium` / `high` / `off`). Supports both 24/7 tagged loops with jump-to-motion timestamps & thumbnails and motion-triggered recording (`REC:24/7` / `REC:MOT` / `REC:OFF`) with pre-roll and post-roll. |
+| 📲 **Telegram alerts** | On the Pi: a photo when there's motion and a warning when a camera or the recorder stops working. [Set it up](#telegram-alerts). |
 | 🔌 **Plug and play** | Finds USB webcams on its own and remembers their names and settings across restarts. On Linux they're matched by device ID, so moving one to another USB port is fine. |
 | 🔒 **Private by default** | Listens on `127.0.0.1` only. Remote access goes through your own Tailscale network, never the public internet. |
 | ♻️ **Runs unattended** | Starts at boot and restarts itself if it crashes: a systemd service on the Pi, a tray app with a watchdog on Windows. |
@@ -79,11 +82,14 @@ flowchart LR
     live --> api["EYEz server<br/>127.0.0.1:8000"]
     clips --> api
     api --> browser["Browser on the same machine"]
+    api -.->|"local API, every 2 s"| note["eyez-notify<br/>(separate service, Pi)"]
+    note -.->|"photos + warnings"| tg["Telegram"]
     api -.->|"tailscale serve :8443"| remote["Your phone / laptop<br/>on your tailnet"]
 ```
 
 - Each camera has **one capture thread**, so any number of browser tabs can watch it without fighting over the device.
 - Recording runs on its **own thread**, so encoding never slows down live view.
+- Telegram alerts run as a **separate service** that only reads the local API, so they can't disturb recording and can still report that EYEz is down.
 - On a Raspberry Pi, live view passes camera MJPEG bytes straight through and motion detection uses `libjpeg-turbo`'s 1/8th-scale DCT grayscale decode (`160×90`) at 5 FPS, keeping CPU overhead under ~0.5% per camera.
 - Clips are written as `.part.mp4` and renamed when complete, so the archive never lists a half-written file, even after a power cut.
 
@@ -220,6 +226,23 @@ Photos go through Telegram's servers, and bot chats are not end-to-end encrypted
 service (`eyez-notify`), so they cannot disturb recording. They cannot tell you that the Pi itself lost power or
 Wi-Fi. Stop them with `sudo systemctl disable --now eyez-notify`.
 
+| Setting in `notify.env` | Default | What it does |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | | The token from @BotFather. Required, and secret |
+| `EYEZ_PUBLIC_URL` | | Address behind the **Open EYEz** button, such as your Tailscale URL |
+| `NOTIFY_COOLDOWN_SECONDS` | `120` | Least time between motion alerts per camera |
+
+---
+
+## Status screen
+
+If your Pi has a 3.5" SPI touchscreen, [Glance](https://github.com/vishnuGops/glance/tree/main/pi#surveillance-panel)
+can show a clock, the weather and EYEz's status on it. A red screen takes over when a camera or EYEz goes down.
+
+![Status screens: clock, weather, recording, camera down, and the night colours](docs/images/status-screen.png)
+
+---
+
 ## Settings
 
 Most day-to-day settings (storage cap, retention, clip length, camera names, night vision, recording mode, and motion sensitivity) are changed **in the web UI** and saved to `config.json`. The environment variables below set the defaults. On the Pi they go in `~/eyez/eyez.env`; on Windows they can also be passed as `app.py` flags (`--max-storage-gb`, `--max-days`, `--segment-seconds`, `--port`, ...).
@@ -279,6 +302,8 @@ The full list (including `SURVEILLANCE_PIPELINE`, `SURVEILLANCE_ENCODER` and `SU
 | **Low frame rate in a dark room** | Many webcams slow down in low light. On Linux EYEz turns that off (`exposure_dynamic_framerate=0`); on Windows, more light helps. |
 | **Recordings won't play** | Only finished clips are listed. The current clip appears when its 5 minutes are up or when recording is turned off. |
 | **Can't reach it from my phone** | Make sure Tailscale is on, on the phone, and use `https://…:8443`. `tailscale serve status` on the camera machine shows the route. |
+| **No Telegram alerts** | Tap **Status** in the chat: motion alerts may be snoozed. No answer at all: `journalctl -u eyez-notify -n 20` on the Pi. |
+| **Too many motion alerts** | Click `MD:MED` on the camera card to lower its sensitivity, or raise `NOTIFY_COOLDOWN_SECONDS` and run `deploy.sh --notify` again. |
 
 ---
 
@@ -292,9 +317,11 @@ The full list (including `SURVEILLANCE_PIPELINE`, `SURVEILLANCE_ENCODER` and `SU
 | `storage.py` | File layout, the clip index, starring, and cleanup |
 | `night_vision.py` | Low-light enhancement |
 | `motion.py` | Lightweight EMA frame-differencing motion detector |
+| `notify.py` | Telegram alerts (its own service on the Pi) |
 | `config.py` | Settings and `config.json` |
 | `static/` | The web dashboard (plain HTML/CSS/JS, bundled Iosevka font) |
 | `eyez_service.py` | Windows tray app and watchdog |
 | `scripts/*.ps1` | Windows autostart, status and Tailscale setup |
 | `scripts/linux/` | Raspberry Pi / Linux deploy and install |
+| `tests/` | Tests: `python -m pytest tests` |
 | `docs/` | Full documentation (`DOCUMENTATION.md`, plus an HTML copy built with `scripts/sync_docs.py`) |
