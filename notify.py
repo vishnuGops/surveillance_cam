@@ -6,7 +6,7 @@ cannot disturb recording and can still say so when EYEz itself is down. Standard
 Settings come from the environment (notify.env, see scripts/linux/notify.env.example):
   TELEGRAM_BOT_TOKEN        from @BotFather
   EYEZ_URL                  local EYEz address (default http://127.0.0.1:8000)
-  EYEZ_PUBLIC_URL           optional link for the "Open EYEz" button, e.g. the Tailscale address
+  EYEZ_PUBLIC_URL           optional address for the buttons under alerts, e.g. the Tailscale one
   NOTIFY_COOLDOWN_SECONDS   least time between motion alerts per camera (default 120)
   NOTIFY_BACKUP_BY          optional HH:MM; warn when no clip backup has reported by then
 
@@ -179,21 +179,34 @@ class Outbox:
 
     def __init__(self, api: Telegram, state: State, public_url: str) -> None:
         self.api, self.state = api, state
-        self.button = (
-            {"inline_keyboard": [[{"text": "Open EYEz", "url": public_url}]]}
-            if public_url
-            else None
-        )
+        self.public_url = public_url.rstrip("/")
         # Photos are ~200 KB each, so a long outage keeps only the newest messages.
-        self.items: deque[tuple[str, bytes | None, bool]] = deque(maxlen=40)
+        self.items: deque[tuple[str, bytes | None, bool, str | None]] = deque(maxlen=40)
         self.ready = threading.Condition()
 
-    def add(self, text: str, photo: bytes | None = None, silent: bool = False) -> None:
+    def add(
+        self,
+        text: str,
+        photo: bytes | None = None,
+        silent: bool = False,
+        clip: str | None = None,
+    ) -> None:
+        """clip: query string that makes the EYEz page play the clip this is about."""
         with self.ready:
-            self.items.append((text, photo, silent))
+            self.items.append((text, photo, silent, clip))
             self.ready.notify()
 
-    def _deliver(self, text: str, photo: bytes | None, silent: bool) -> None:
+    def _buttons(self, clip: str | None) -> dict[str, Any] | None:
+        if not self.public_url:
+            return None
+        row = [{"text": "Live view" if clip else "Open EYEz", "url": self.public_url}]
+        if clip:
+            row.insert(0, {"text": "▶️ Watch clip", "url": f"{self.public_url}/?{clip}"})
+        return {"inline_keyboard": [row]}
+
+    def _deliver(
+        self, text: str, photo: bytes | None, silent: bool, clip: str | None
+    ) -> None:
         chat = self.state.get("chat_id")
         if photo:
             self.api.call(
@@ -201,14 +214,15 @@ class Outbox:
                 photo=photo,
                 chat_id=chat,
                 caption=text,
-                reply_markup=self.button,
+                reply_markup=self._buttons(clip),
             )
         else:
             self.api.call(
                 "sendMessage",
                 chat_id=chat,
                 text=text,
-                reply_markup=KEYBOARD,
+                # A clip link matters more here than the keyboard, which stays up anyway.
+                reply_markup=(clip and self._buttons(clip)) or KEYBOARD,
                 disable_notification=silent or None,
             )
 
@@ -338,14 +352,15 @@ class Watcher:
                     f"🟠 {name}: recording is switched off",
                     f"{name}: recording is on again",
                 )
-            self._motion(cid, name, c["motion"].get("events_detected", 0), mono, now)
+            count = c["motion"].get("events_detected", 0)
+            self._motion(cid, name, count, rec["mode"] != "off", mono, now)
         reported = self.state.get("problems", {})
         if set(reported) - keys:  # camera removed or disabled
             self.state.set(problems={k: v for k, v in reported.items() if k in keys})
         self.since = {k: v for k, v in self.since.items() if k in keys}
 
     def _motion(
-        self, cid: str, name: str, count: int, mono: float, now: datetime
+        self, cid: str, name: str, count: int, recorded: bool, mono: float, now: datetime
     ) -> None:
         before = self.counts.get(cid)
         self.counts[cid] = count
@@ -371,7 +386,10 @@ class Watcher:
             text = f"🏃 {name}: motion at {clock(p['last'])}"
             if p["events"] > 1:
                 text += f"\n{p['events']} times since {clock(p['first'])}"
-            self.send(text, p["photo"])
+            # The clip is still being recorded, so link to the moment, not to a file.
+            at = p["last"].isoformat(timespec="seconds")
+            clip = urllib.parse.urlencode({"camera": cid, "at": at}) if recorded else None
+            self.send(text, p["photo"], clip=clip)
 
     def machine(self, boot: str | None, throttled: int | None, now: datetime) -> None:
         """Pi restarts and low power. Low power comes and goes, so at most one message a day."""

@@ -172,6 +172,7 @@ C:\SurveillanceData\
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/recordings` | Lists finalized clips (newest first, paginated). Query params: `camera_id`, `date` (`YYYY-MM-DD`), `starred_only` (`bool`), `motion_only` (`bool`), `page` (`int`, default `1`), `page_size` (`int`, default `25`), `selected_id`, `refresh` (`bool`). |
+| `GET` | `/api/recordings/at` | The clip covering a moment: `camera_id`, `at` (local ISO time). Returns `{"recording": clip or null, "pending": bool}`; `pending` means it may still be recording. The page link `/?camera=<id>&at=<time>` plays that clip. |
 | `GET` | `/api/recordings/media/{clip_id}` | Serves H.264 `.mp4` with HTTP `206 Partial Content` range support. Pass `?download=1` for attachment download. |
 | `GET` | `/api/recordings/thumb/{clip_id}` | Serves the clip's JPEG preview thumbnail (`Cache-Control: max-age=3600`). |
 | `PATCH` | `/api/recordings/lock/{clip_id}` | Sets `{"locked": true | false}` to star/protect or unprotect a clip. |
@@ -297,7 +298,9 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
 
 ## 9. Changelog
 
-### Unreleased
+### `v0.8.1` — 2026-12-13
+- **Alerts link to their clip (`notify.py`, `static/app.js`, `app.py`, `storage.py`):** Motion alerts carry **Watch clip** and **Live view** buttons. Alerts go out while the clip is still recording, so the link names the camera and time; the page waits for the clip to finish and then plays it.
+- **Fix: old footage in motion clips (`recorder.py`):** When encoding ran behind, the frames still waiting at the end of a motion clip became the start of the next one, followed by a freeze as long as the time between them (or a separate clip of old footage). They also crowded out live frames, losing about 5 s after the pre-roll. The backlog is now written to its own clip, and motion is tagged by when a frame was captured instead of when it was encoded.
 - **Clip backup (`scripts/backup_clips.py`):** Stdlib-only script run on a second machine; pulls clips through `GET /api/recordings` and `/api/recordings/media/{id}`, verifies size, writes via `.part` + rename, validates ids before using them as paths, and applies its own age and size limits. `--report` posts the result to `POST /api/backup/report`; `notify.py` forwards it to Telegram (silently when it worked) and warns when none arrived by `NOTIFY_BACKUP_BY`.
 - **Telegram alerts (`notify.py`, `scripts/linux/install_notify.sh`):** Separate stdlib-only `eyez-notify` systemd service that polls `GET /api/cameras` every 2 s. Sends a snapshot when `events_detected` rises (120 s cooldown per camera, events in between are summed into the next alert) and reports camera, EYEz, recorder, recording-off, Pi restart and under-voltage problems. Reported problems, snooze and the paired chat persist in `/var/lib/eyez-notify`. Pairing uses a one-time 6-digit code from the service log; only the paired private chat is answered. Configured in the git-ignored `scripts/linux/notify.env`; `deploy.sh --notify` deploys it without restarting EYEz.
 

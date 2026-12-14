@@ -77,15 +77,18 @@ class LoopRecorder:
         self._postroll_seconds = max(1.0, float(postroll_seconds))
         self._max_preroll_frames = max(8, int(self._preroll_seconds * 16) + 4)
 
-        # Items are (BGR frame | raw JPEG bytes, monotonic timestamp, prepared_flag), or None to wake.
-        self._queue: queue.Queue[tuple[np.ndarray | bytes, float, bool] | None] = queue.Queue(
+        # Items are (BGR frame | raw JPEG bytes, monotonic timestamp, prepared_flag, motion),
+        # or None to wake. `motion` is the score when the frame was captured, None without
+        # motion: encoding can run seconds behind, when the live motion state has moved on.
+        self._queue: queue.Queue[tuple[np.ndarray | bytes, float, bool, float | None] | None] = queue.Queue(
             maxsize=max(2, int(queue_frames))
         )
         # Compressed JPEG ring buffer for standby pre-roll + flush queue drained directly
         # in _run_loop so Linux's 8-slot BGR queue never drops pre-roll frames.
-        # Flush items carry (jpeg, ts, prepared, is_preroll).
+        # Live frames join the flush queue until it is empty, to keep them in order.
         self._preroll: deque[tuple[bytes, float, bool]] = deque()
-        self._preroll_to_flush: deque[tuple[bytes, float, bool, bool]] = deque()
+        self._preroll_to_flush: deque[tuple[bytes, float, bool, float | None]] = deque()
+        self._flush_limit = 90
 
         self._lock = threading.Lock()
         self._mode: str = "off"  # "always" | "motion" | "off"
@@ -270,16 +273,23 @@ class LoopRecorder:
                         self._motion_recording = True
                         if self._preroll:
                             self._preroll_to_flush.extend(
-                                (jpeg, ts, prepared, True)
+                                (jpeg, ts, prepared, None)
                                 for jpeg, ts, prepared in self._preroll
                             )
                             self._preroll.clear()
+                        # Leave room for live frames behind what is already waiting.
+                        self._flush_limit = min(
+                            240, max(90, len(self._preroll_to_flush) + 30)
+                        )
                         should_wake = True
                 elif self._motion_recording and timestamp >= self._motion_record_until:
                     self._motion_recording = False
                     should_wake = True
         if should_wake:
             self._wake_loop()
+
+    def _motion_now(self) -> float | None:
+        return self._current_motion_pct if self._current_motion_active else None
 
     def submit_frame(self, frame: np.ndarray, timestamp: float) -> None:
         """Non-blocking frame submission called from the camera capture thread."""
@@ -288,7 +298,7 @@ class LoopRecorder:
         if not self._due(timestamp):
             return
         try:
-            self._queue.put_nowait((frame.copy(), timestamp, True))
+            self._queue.put_nowait((frame.copy(), timestamp, True, self._motion_now()))
         except queue.Full:
             # Drop frame rather than blocking live camera feed.
             pass
@@ -301,17 +311,18 @@ class LoopRecorder:
         The caller must already have checked `wants_frame(timestamp)`.
         """
         with self._lock:
+            item = (jpeg, timestamp, prepared, self._motion_now())
             # Keep strict chronological order while pre-roll frames are still draining
             if self._preroll_to_flush:
-                if len(self._preroll_to_flush) < 90:
-                    self._preroll_to_flush.append((jpeg, timestamp, prepared, False))
+                if len(self._preroll_to_flush) < self._flush_limit:
+                    self._preroll_to_flush.append(item)
                 return
         try:
-            self._queue.put_nowait((jpeg, timestamp, prepared))
+            self._queue.put_nowait(item)
         except queue.Full:
             with self._lock:
-                if self._mode == "motion" and len(self._preroll_to_flush) < 90:
-                    self._preroll_to_flush.append((jpeg, timestamp, prepared, False))
+                if self._mode == "motion" and len(self._preroll_to_flush) < self._flush_limit:
+                    self._preroll_to_flush.append(item)
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
@@ -549,7 +560,7 @@ class LoopRecorder:
             logger.exception("[%s] Failed finalizing metadata", self.camera_id)
 
     def _encode_frame(
-        self, frame: np.ndarray, now_mono: float, *, record_motion: bool = True
+        self, frame: np.ndarray, now_mono: float, motion_pct: float | None = None
     ) -> None:
         h, w = frame.shape[:2]
         even_w, even_h = w & ~1, h & ~1
@@ -596,11 +607,7 @@ class LoopRecorder:
         self._last_pts = pts
         rel_sec = pts / 1000.0
 
-        with self._lock:
-            motion_active = self._current_motion_active
-            motion_pct = self._current_motion_pct
-
-        if record_motion and motion_active:
+        if motion_pct is not None:
             self._seg_has_motion = True
             if motion_pct > self._seg_peak_motion_pct:
                 self._seg_peak_motion_pct = motion_pct
@@ -641,8 +648,14 @@ class LoopRecorder:
             self._container.mux(packet)
         self._seg_frames += 1
 
-    def _pop_preroll_item(self) -> tuple[bytes, float, bool, bool] | None:
+    def _pop_preroll_item(self) -> tuple[bytes, float, bool, float | None] | None:
         with self._lock:
+            # When motion ends, frames still waiting here belong to the open clip. Without one
+            # they must go: kept, they would become the start of the next clip.
+            if self._container is None and not (
+                self._mode == "motion" and self._motion_recording
+            ):
+                self._preroll_to_flush.clear()
             if self._preroll_to_flush:
                 return self._preroll_to_flush.popleft()
             return None
@@ -652,13 +665,9 @@ class LoopRecorder:
             while not self._stop_event.is_set():
                 # First drain any flushed pre-roll frames in strict chronological order
                 # before pulling from _queue (avoids Linux's 8-slot queue dropping pre-roll).
-                item: tuple[np.ndarray | bytes, float, bool] | None = None
-                is_preroll = False
-                if self.is_actively_recording:
-                    preroll_item = self._pop_preroll_item()
-                    if preroll_item is not None:
-                        item = (preroll_item[0], preroll_item[1], preroll_item[2])
-                        is_preroll = preroll_item[3]
+                item: tuple[np.ndarray | bytes, float, bool, float | None] | None
+                item = self._pop_preroll_item()
+                from_flush = item is not None
 
                 if item is None:
                     try:
@@ -679,14 +688,12 @@ class LoopRecorder:
                         self._close_segment()
                     continue
 
-                if not self.is_actively_recording:
-                    with self._lock:
-                        self._preroll_to_flush.clear()
+                if not from_flush and not self.is_actively_recording:
                     if self._container is not None:
                         self._close_segment()
                     continue
 
-                frame, ts, prepared = item
+                frame, ts, prepared, motion_pct = item
                 try:
                     if isinstance(frame, bytes):
                         frame = cv2.imdecode(
@@ -696,7 +703,7 @@ class LoopRecorder:
                             continue
                         if not prepared and self._prepare_frame is not None:
                             frame = self._prepare_frame(frame, ts)
-                    self._encode_frame(frame, ts, record_motion=not is_preroll)
+                    self._encode_frame(frame, ts, motion_pct)
                 except Exception as exc:
                     with self._lock:
                         self._last_error = f"Encode error: {exc}"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import json
 from pathlib import Path
 import time
@@ -256,6 +257,98 @@ def test_recorder_motion_mode_idle_then_preroll_trigger_and_postroll_close(
     assert clip["peak_motion_pct"] >= 4.2
     # Pre-roll frames came before trigger, so motion event starts > 0.3s into clip
     assert clip["motion_events"][0]["start_sec"] > 0.3
+
+
+def test_backlog_stays_in_its_own_clip(tmp_path: Path, monkeypatch) -> None:
+    """An encoder slower than the camera must not leave frames behind for the next clip."""
+    storage = StorageManager(tmp_path)
+    recorder = LoopRecorder(
+        camera_id="cam-0",
+        get_camera_name=lambda: "Porch",
+        get_segment_duration=lambda: 60,
+        storage=storage,
+        encoder="libx264",
+        queue_frames=2,
+        preroll_seconds=1.0,
+        postroll_seconds=1.0,
+    )
+    encode = recorder._encode_frame
+
+    def slow_encode(*args, **kwargs) -> None:
+        time.sleep(0.03)
+        encode(*args, **kwargs)
+
+    monkeypatch.setattr(recorder, "_encode_frame", slow_encode)
+    jpeg = _encode_jpeg(_make_frame())
+
+    def event(t0: float) -> None:
+        """1 s of pre-roll, 0.3 s of motion, 1 s of post-roll, all faster than real time."""
+        for i in range(33):
+            ts = t0 + i * 0.1
+            moving = 10 <= i < 14
+            recorder.notify_motion(moving, 5.0 if moving else 0.0, ts)
+            if recorder.wants_frame(ts):
+                recorder.submit_jpeg(jpeg, ts, prepared=True)
+            elif recorder.wants_preroll(ts):
+                recorder.buffer_preroll_jpeg(jpeg, ts, prepared=True)
+            if i == 10:
+                wait_for(lambda: recorder.get_status()["active"])
+
+    def wait_for(done) -> None:
+        deadline = time.monotonic() + 10
+        while not done():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    recorder.start(mode="motion")
+    try:
+        t0 = time.monotonic()
+        for n in range(2):
+            event(t0 + n * 40)
+            wait_for(lambda: recorder.get_status()["segments_completed"] > n)
+            time.sleep(1.1)  # clip ids have one-second resolution
+    finally:
+        recorder.stop()
+
+    clips = storage.list_recordings(force_refresh=True)
+    assert len(clips) == 2
+    for clip in clips:
+        assert 1.8 < clip["duration_seconds"] < 3.0
+        # Tagged where it happened, although it was over by the time it was encoded
+        assert [ev["start_sec"] for ev in clip["motion_events"]] == [pytest.approx(1.0, abs=0.2)]
+
+
+def test_find_the_clip_an_alert_is_about(tmp_path: Path) -> None:
+    app = create_app(AppSettings(data_dir=tmp_path))
+    day_dir = tmp_path / "recordings" / "cam-0" / "2026-12-02"
+    day_dir.mkdir(parents=True)
+    for start, end in (("10-00-00", "10:00:20"), ("10-00-22", "10:00:40")):
+        (day_dir / f"{start}.mp4").write_bytes(b"\x00" * 2048)
+        started = f"2026-12-02T{start.replace('-', ':')}"
+        (day_dir / f"{start}.meta.json").write_text(
+            json.dumps({"started_at": started, "ended_at": f"2026-12-02T{end}"}), "utf-8"
+        )
+
+    async def ask(camera_id: str, at: str) -> tuple[str | None, bool]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            resp = await client.get(
+                "/api/recordings/at", params={"camera_id": camera_id, "at": at}
+            )
+            body = resp.json()
+            return (body["recording"] or {}).get("filename"), body["pending"]
+
+    def find(camera_id: str, at: str) -> tuple[str | None, bool]:
+        return asyncio.run(ask(camera_id, at))
+
+    assert find("cam-0", "2026-12-02T10:00:02") == ("10-00-00.mp4", False)
+    assert find("cam-0", "2026-12-02T10:00:19") == ("10-00-00.mp4", False)
+    # The recorder opens a clip a moment after the motion
+    assert find("cam-0", "2026-12-02T10:00:21") == ("10-00-22.mp4", False)
+    assert find("cam-0", "2026-12-02T11:00:00") == (None, False)
+    assert find("cam-1", "2026-12-02T10:00:02") == (None, False)
+    now = datetime.now().isoformat(timespec="seconds")
+    assert find("cam-0", now) == (None, True)  # still being recorded
 
 
 # ------------------------------------------------------------------

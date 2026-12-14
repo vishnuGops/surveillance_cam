@@ -247,6 +247,21 @@ class StorageManager:
                 and (not motion_only or rec["has_motion"])
             ]
 
+    def find_clip_at(self, camera_id: str, at: datetime) -> dict[str, Any] | None:
+        """The finished clip that covers a moment (Telegram alerts link to one this way)."""
+        # A clip opens just after the motion that triggers it.
+        latest_start = (at + timedelta(seconds=5)).isoformat(timespec="seconds")
+        moment = at.isoformat(timespec="seconds")
+        with self._lock:
+            hits = [
+                rec
+                for rec in self._get_all_recordings_unlocked()
+                if rec["camera_id"] == camera_id
+                and rec["started_at"] <= latest_start
+                and (rec["ended_at"] or "") >= moment
+            ]
+            return dict(min(hits, key=lambda r: r["started_at"])) if hits else None
+
     def get_recordings_bundle(
         self,
         *,

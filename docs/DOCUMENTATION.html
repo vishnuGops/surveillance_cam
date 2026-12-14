@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="doc-source-sha256" content="78c3ee5aaa303d5e8ff541a179c841a1cd1cdee67123c2a9da14e1caff620040" />
+    <meta name="doc-source-sha256" content="d10c940b112cf69bf37463b21b727a85787831448284fe600d0ea16a3efb1416" />
     <title>EYEz — Project &amp; Architecture Documentation</title>
     <style>
       :root {
@@ -366,7 +366,7 @@
 <li><a href="#7-web-dashboard-guide">7. Web Dashboard Guide</a></li>
 <li><a href="#8-keeping-docs-in-sync">8. Keeping Docs in Sync</a></li>
 <li><a href="#9-changelog">9. Changelog</a><ul>
-<li><a href="#unreleased">Unreleased</a></li>
+<li><a href="#v081-2026-12-13">v0.8.1 — 2026-12-13</a></li>
 <li><a href="#v080-2026-12-02">v0.8.0 — 2026-12-02</a></li>
 <li><a href="#v072-2026-12-01">v0.7.2 — 2026-12-01</a></li>
 <li><a href="#v071-2026-12-01">v0.7.1 — 2026-12-01</a></li>
@@ -391,7 +391,7 @@
 </nav>
         <div class="sync-meta">
           Synced from DOCUMENTATION.md<br />
-          SHA-256: 78c3ee5aaa30
+          SHA-256: d10c940b112c
         </div>
       </aside>
 
@@ -707,6 +707,11 @@
 </tr>
 <tr>
 <td><code>GET</code></td>
+<td><code>/api/recordings/at</code></td>
+<td>The clip covering a moment: <code>camera_id</code>, <code>at</code> (local ISO time). Returns <code>{"recording": clip or null, "pending": bool}</code>; <code>pending</code> means it may still be recording. The page link <code>/?camera=&lt;id&gt;&amp;at=&lt;time&gt;</code> plays that clip.</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
 <td><code>/api/recordings/media/{clip_id}</code></td>
 <td>Serves H.264 <code>.mp4</code> with HTTP <code>206 Partial Content</code> range support. Pass <code>?download=1</code> for attachment download.</td>
 </tr>
@@ -979,8 +984,10 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
 </code></pre>
 <hr />
 <h2 id="9-changelog">9. Changelog</h2>
-<h3 id="unreleased">Unreleased</h3>
+<h3 id="v081-2026-12-13"><code>v0.8.1</code> — 2026-12-13</h3>
 <ul>
+<li><strong>Alerts link to their clip (<code>notify.py</code>, <code>static/app.js</code>, <code>app.py</code>, <code>storage.py</code>):</strong> Motion alerts carry <strong>Watch clip</strong> and <strong>Live view</strong> buttons. Alerts go out while the clip is still recording, so the link names the camera and time; the page waits for the clip to finish and then plays it.</li>
+<li><strong>Fix: old footage in motion clips (<code>recorder.py</code>):</strong> When encoding ran behind, the frames still waiting at the end of a motion clip became the start of the next one, followed by a freeze as long as the time between them (or a separate clip of old footage). They also crowded out live frames, losing about 5 s after the pre-roll. The backlog is now written to its own clip, and motion is tagged by when a frame was captured instead of when it was encoded.</li>
 <li><strong>Clip backup (<code>scripts/backup_clips.py</code>):</strong> Stdlib-only script run on a second machine; pulls clips through <code>GET /api/recordings</code> and <code>/api/recordings/media/{id}</code>, verifies size, writes via <code>.part</code> + rename, validates ids before using them as paths, and applies its own age and size limits. <code>--report</code> posts the result to <code>POST /api/backup/report</code>; <code>notify.py</code> forwards it to Telegram (silently when it worked) and warns when none arrived by <code>NOTIFY_BACKUP_BY</code>.</li>
 <li><strong>Telegram alerts (<code>notify.py</code>, <code>scripts/linux/install_notify.sh</code>):</strong> Separate stdlib-only <code>eyez-notify</code> systemd service that polls <code>GET /api/cameras</code> every 2 s. Sends a snapshot when <code>events_detected</code> rises (120 s cooldown per camera, events in between are summed into the next alert) and reports camera, EYEz, recorder, recording-off, Pi restart and under-voltage problems. Reported problems, snooze and the paired chat persist in <code>/var/lib/eyez-notify</code>. Pairing uses a one-time 6-digit code from the service log; only the paired private chat is answered. Configured in the git-ignored <code>scripts/linux/notify.env</code>; <code>deploy.sh --notify</code> deploys it without restarting EYEz.</li>
 </ul>

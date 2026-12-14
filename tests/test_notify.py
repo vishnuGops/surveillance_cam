@@ -62,9 +62,11 @@ class Rig:
             self.state, self.send, self.snap, 120, time(4, 30)
         )
         self.silent = []
+        self.clips = []
 
-    def send(self, text, photo=None, silent=False):
+    def send(self, text, photo=None, silent=False, clip=None):
         self.sent.append((text, photo))
+        self.clips.append(clip)
         self.silent.append(silent)
 
     def snap(self, _cam):
@@ -99,6 +101,14 @@ def test_motion_during_cooldown_is_summed_up_after_it(rig):
         ("🏃 Front door: motion at 11:02 AM\n3 times since 11:01 AM", b"jpeg3")
     ]
     assert rig.see(600, answer(events=4)) == []
+
+
+def test_motion_links_to_its_clip_only_when_recording(rig):
+    rig.see(0, answer())
+    rig.see(2, answer(events=1))
+    assert rig.clips == ["camera=cam-0&at=2026-12-13T11%3A00%3A02"]
+    rig.see(200, answer(events=2, **OFF))
+    assert rig.clips[-1] is None
 
 
 def test_counter_restarts_with_eyez(rig):
@@ -297,7 +307,7 @@ def test_outbox_retries_and_uploads(tmp_path, monkeypatch):
     api = notify.Telegram("TOK", f"http://127.0.0.1:{srv.server_port}")
     box = notify.Outbox(api, state, "https://x.example")
     box.add("first")
-    box.add("second", b"\xff\xd8jpeg")
+    box.add("second", b"\xff\xd8jpeg", clip="camera=cam-0&at=x")
     threading.Thread(target=box.run, daemon=True).start()
     assert done.wait(10)
     srv.shutdown()
@@ -307,4 +317,4 @@ def test_outbox_retries_and_uploads(tmp_path, monkeypatch):
         ("sendMessage", 400),
         ("sendPhoto", 200),
     ]
-    assert b"\xff\xd8jpeg" in seen[2][1] and b"Open EYEz" in seen[2][1]
+    assert b"\xff\xd8jpeg" in seen[2][1] and b"https://x.example/?camera=cam-0&at=x" in seen[2][1]

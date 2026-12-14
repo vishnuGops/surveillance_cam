@@ -1664,7 +1664,50 @@
     }
   });
 
+  // ---------------- LINKS FROM ALERTS ----------------
+  // /?camera=cam-0&at=2026-12-13T20:41:00 plays the clip covering that moment. Alerts go out
+  // while the clip is still being recorded, so wait for it to finish if need be.
+  async function openLinkedClip(cameraId, at) {
+    const title = theaterPlaceholder.querySelector("h2");
+    const text = theaterPlaceholder.querySelector("p");
+    const original = [title.textContent, text.textContent];
+    const query = new URLSearchParams({ camera_id: cameraId, at });
+    setActiveTab("recordings");
+    title.textContent = "FINDING THE CLIP";
+    text.textContent = "";
+    // Stop as soon as the viewer picks something else.
+    while (state.activeTab === "recordings" && !state.selectedClipId) {
+      let found = null;
+      try {
+        found = await apiJson(`/api/recordings/at?${query}`);
+      } catch {
+        // Connection trouble: try again below.
+      }
+      if (state.activeTab !== "recordings" || state.selectedClipId) break;
+      if (found && found.recording) {
+        selectClip(found.recording, { scrollToPlayer: true });
+        recordingPlayer.muted = true; // browsers only autoplay muted video
+        recordingPlayer.play().catch(() => {});
+        fetchRecordings();
+        break;
+      }
+      if (found && !found.pending) {
+        title.textContent = "CLIP NOT AVAILABLE";
+        text.textContent = "It was deleted, or nothing was recorded at that time.";
+        return;
+      }
+      title.textContent = found ? "STILL RECORDING" : "CONNECTING";
+      text.textContent = found ? "The clip plays here as soon as it is finished." : "";
+      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    }
+    [title.textContent, text.textContent] = original;
+  }
+
   // Boot
+  const link = new URLSearchParams(window.location.search);
+  if (link.get("camera") && link.get("at")) {
+    openLinkedClip(link.get("camera"), link.get("at"));
+  }
   fetchCameras();
   window.setInterval(() => {
     if (!document.hidden) {

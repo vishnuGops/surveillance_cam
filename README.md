@@ -211,7 +211,7 @@ Then open `https://<machine-name>.<your-tailnet>.ts.net:8443` on any device sign
 
 On a Raspberry Pi, EYEz can message you when something happens:
 
-- **Motion:** a photo with the time, at most one every 2 minutes per camera. Motion in between is added to the next alert.
+- **Motion:** a photo with the time and a **Watch clip** button, at most one every 2 minutes per camera. Motion in between is added to the next alert.
 - **Problems:** camera offline, EYEz not responding, recording failing or switched off, Pi restarted, weak power supply. Outages are sent once when they start and once when they end.
 - **Buttons:** Photo now, Status, Snooze 1 hour, Until morning, Alerts on. Snooze only pauses motion alerts.
 
@@ -229,7 +229,7 @@ Wi-Fi. Stop them with `sudo systemctl disable --now eyez-notify`.
 | Setting in `notify.env` | Default | What it does |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | | The token from @BotFather. Required, and secret |
-| `EYEZ_PUBLIC_URL` | | Address behind the **Open EYEz** button, such as your Tailscale URL |
+| `EYEZ_PUBLIC_URL` | | Address behind the **Watch clip** and **Live view** buttons, such as your Tailscale URL |
 | `NOTIFY_COOLDOWN_SECONDS` | `120` | Least time between motion alerts per camera |
 | `NOTIFY_BACKUP_BY` | | Time such as `04:30`: warn if no [clip backup](#copy-clips-to-another-computer) has reported by then |
 

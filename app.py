@@ -33,7 +33,7 @@ logger = logging.getLogger("surveillance.app")
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.8.1"
 
 
 def _install_windows_asyncio_filter() -> None:
@@ -304,6 +304,17 @@ def create_app(
             max_retention_days=cfg.max_retention_days,
             force_refresh=refresh,
         )
+
+    @app.get("/api/recordings/at")
+    async def recording_at(camera_id: str, at: datetime) -> dict:
+        """The clip covering local time `at`; `pending` while it may still be recording."""
+        at = at.replace(tzinfo=None)
+        clip = await asyncio.to_thread(storage.find_clip_at, camera_id, at)
+        age = (datetime.now() - at).total_seconds()
+        return {
+            "recording": clip,
+            "pending": clip is None and age < cfg.segment_duration_seconds + 60,
+        }
 
     @app.get("/api/recordings/media/{clip_id:path}")
     async def serve_recording_media(
