@@ -6,18 +6,18 @@
 
 ## 1. Overview
 
-**EYEz (`surveillance_cam`)** is a lightweight, local-first multi-camera home surveillance application built with Python, FastAPI, OpenCV, and PyAV. It turns a Windows PC with one or more USB webcams into a matte-black & tactical-orange Network Video Recorder (NVR) with continuous 5-minute H.264 loop recording, structured disk storage on `C:`, rolling retention cleanup, and a Batcomputer-inspired two-tab dashboard rendered entirely in **Iosevka**.
+**EYEz (`surveillance_cam`)** is a lightweight, local-first multi-camera home surveillance application built with Python, FastAPI, OpenCV, and PyAV. It turns a Windows PC with one or more USB webcams into a Network Video Recorder (NVR) with continuous 5-minute H.264 loop recording, structured disk storage on `C:`, rolling retention cleanup, and a two-tab dashboard in the look of vishnugops.com, light and dark (`docs/DESIGN.md`).
 
-### Current Feature Set (`v0.6.2`)
+### Current Feature Set (`v0.9.0`)
 
-- **Multi-Camera USB Auto-Discovery:** Automatically scans connected USB webcams on startup and on demand (`SCAN USB`), pulls Windows PnP friendly device names, and persists per-camera configuration.
+- **Multi-Camera USB Auto-Discovery:** Automatically scans connected USB webcams on startup and on demand (**Find cameras**), pulls Windows PnP friendly device names, and persists per-camera configuration.
 - **Live Multi-Camera Streaming (`30 FPS` MJPG):** Independent background capture thread per camera using DirectShow constructor parameters (`CAP_PROP_FOURCC=MJPG`) serving simultaneous MJPEG viewers without hardware contention.
 - **Continuous 5-Minute H.264 Loop Recording:** Dedicated per-camera PyAV encoder thread recording browser-playable MP4 loops (`libx264` + `yuv420p` + `faststart`) with wall-clock PTS timing and auto-generated JPEG thumbnails.
 - **Structured `C:\SurveillanceData` Storage:** Organizes recordings by `<camera_id>/<YYYY-MM-DD>/<HH-MM-SS>.mp4` alongside `.jpg` thumbnails, `.meta.json` sidecars, snapshots, and `config.json`.
 - **Rolling Storage Retention & Star Protection:** Automatically deletes the oldest unstarred clips past the configured size cap (default **50 GB**) or retention window (default **7 days**). Starred/locked clips are immune to automatic cleanup and manual deletion.
-- **EYEz Two-Tab Tactical Dashboard (Matte Black + Orange + Iosevka):**
-  - **Cameras (`01`):** Multi-column Grid view with labeled camera cards (`CH-01 // NAME`), targeting reticles, click-to-focus cards, expansion standby slot when 1 camera is connected, and full-width Focus theater with `← BACK TO GRID` and channel switcher pills.
-  - **Recordings (`02`):** Integrated HTML5 `<video>` theater with HTTP `206 Partial Content` scrubbing, `0.5× / 1× / 2× / 4×` speed controls, prev/next loop stepping, camera/date/locked filters, star/lock toggle, download, and delete.
+- **Two-Tab Dashboard (light and dark):**
+  - **Cameras:** Multi-column Grid view with labeled camera cards , recording, sensitivity and night vision switches on each, an **Add a camera** card when 1 camera is connected, and a Focus view with one large camera beside its controls.
+  - **Recordings:** Integrated HTML5 `<video>` theater with HTTP `206 Partial Content` scrubbing, `0.5× / 1× / 2× / 4×` speed controls, prev/next loop stepping, a strip showing where something moved, camera/date/motion/kept filters, **Keep**, download, and delete.
 
 ---
 
@@ -35,9 +35,10 @@
 | `storage.py` | `StorageManager` — structured path allocation under `C:\SurveillanceData`, path-traversal validation, clip indexing, star/lock persistence, and two-pass rolling retention cleanup. |
 | `config.py` | `AppSettings` and thread-safe `ConfigStore` persisted atomically to `C:\SurveillanceData\config.json`. |
 | `static/index.html` | Semantic two-tab dashboard shell + native `<dialog>` modals for storage settings and camera renaming. |
-| `static/styles.css` | Matte-black + tactical-orange EYEz design system with bundled `Iosevka` `@font-face` rules, corner targeting reticles, CSS Grid, and container queries (`@container`). |
-| `static/fonts/` | Locally bundled `Iosevka` Latin `.woff2` weights (`400`, `500`, `600`, `700`) for 100% offline localhost rendering. |
-| `static/app.js` | State management, camera wall reconciliation, bandwidth-saving stream pausing on tab switch, recording theater controls, and API polling. |
+| `static/styles.css` | The design system: tokens written once as `light-dark()`, shared looks, components, then each page. Rules in `docs/DESIGN.md`. |
+| `static/fonts/` | Locally bundled Big Shoulders and Instrument Sans (variable `.woff2`, OFL in `OFL.txt`), so the page works offline. |
+| `static/app.js` | Theme, state management, camera wall reconciliation, bandwidth-saving stream pausing on tab switch, recording theater controls, and API polling. |
+| `static/map.js` | The still survey map drawn behind the page on a canvas. |
 | `scripts/sync_docs.py` | Deterministic generator converting `docs/DOCUMENTATION.md` into the standalone `docs/DOCUMENTATION.html` with drift checking (`--check`). |
 | `eyez_service.py` | 24/7 Windows System Tray launcher & watchdog supervisor (single-instance Named Mutex, crash/hang auto-restart, `SetThreadExecutionState` sleep prevention, rotating logs). |
 | `scripts/install_autostart.ps1` | Registers the interactive-session Windows Scheduled Task (`EYEz Surveillance`) with At-Logon + 1-minute auto-revive triggers and a Start Menu shortcut. |
@@ -87,7 +88,7 @@ USB Webcam #N
 | **ADR-08** | **Two-pass rolling retention with Star/Lock immunity** | Protects `C:` from filling up during 24/7 recording (Pass 1: delete unlocked clips older than `max_retention_days`; Pass 2: delete oldest unlocked clips until under `max_storage_gb`), while guaranteeing starred clips are never pruned. |
 | **ADR-09** | **Zero-build vanilla HTML/CSS/JS + pause streams on Recordings tab** | Keeps the stack lightweight with zero Node build pipeline. Pausing hidden MJPEG `<img>` elements when switching to Recordings frees browser decoding/network resources for smooth MP4 playback. |
 | **ADR-10** | **Single-source Markdown → HTML doc sync (`scripts/sync_docs.py`)** | Keeps `docs/DOCUMENTATION.md` and standalone `docs/DOCUMENTATION.html` strictly synchronized with verifiable SHA-256 sync checks. |
-| **ADR-11** | **Locally bundled `Iosevka` `.woff2` + Matte-Black/Orange EYEz UI** | Bundling `Iosevka` (`400–700`) under `static/fonts/` guarantees crisp Batcomputer typography with zero external CDN dependency on localhost, while click-to-focus grid cards keep multi-camera switching immediate and intuitive. |
+| **ADR-11** | **vishnugops.com's design system, ported to plain CSS, with bundled fonts** | One look across the owner's sites. The system is copied, not shared, so EYEz stays build-free and works without internet; `docs/DESIGN.md` holds the rules. Replaced the matte-black and orange Iosevka look in `v0.9.0`. |
 | **ADR-12** | **Per-camera Auto Software Night Vision (`night_vision.py`)** | Applies motion-aware temporal denoising + precomputed shadow-lift gamma LUT + `YCrCb` luminance CLAHE before both MJPEG streaming and H.264 recording, with hysteresis thresholds (`enter < 68`, `exit > 88`, `1.5s` hold) so lighting flickers never toggle mode rapidly. |
 | **ADR-13** | **Interactive-Session Task Scheduler + System Tray Watchdog (`eyez_service.py`) over Session 0 Windows Service** | Windows 10/11 Session 0 services frequently lose DirectShow (`CAP_DSHOW`) / Camera Privacy access to USB webcams. Running `eyez_service.py` via an Interactive-logon Scheduled Task with At-Logon + 1-minute watchdog triggers, a Named Mutex (`Local\EYEzSurveillanceServiceMutex`), unlimited `ExecutionTimeLimit`, and `SetThreadExecutionState(ES_SYSTEM_REQUIRED)` delivers reliable 24/7 USB camera access, auto-revive on close/crash, and sleep prevention without blocking monitor power-off. |
 | **ADR-14** | **Tailnet-Only HTTPS via `tailscale serve --https=8443` to `127.0.0.1:8000`** | Keeping EYEz bound strictly to `127.0.0.1:8000` avoids LAN exposure and Windows Firewall holes, guarantees continuous local recording when Tailscale pauses for Surfshark, and isolates EYEz on dedicated tailnet-only HTTPS port `8443` so port `443` Tailscale Funnel services remain untouched and EYEz is never exposed to the public internet. |
@@ -270,15 +271,19 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
 
 ## 7. Web Dashboard Guide
 
-1. **Header Bar (`EYEz`):** Switch between `01 CAMERAS` and `02 RECORDINGS`, click the **VAULT** pill to inspect `C:` disk space and adjust retention limits, or click **SCAN USB** after plugging in additional webcams.
-2. **Cameras Tab:**
-   - **GRID view:** Shows available cameras as named tactical cards (`CH-01 // CAMERA NAME`) in a multi-column grid with targeting reticles; clicking any card header or video viewport immediately focuses that camera.
-   - **FOCUS view:** Expands the selected camera full-width with a top command strip (`← BACK TO GRID` + channel switcher pills) while pausing hidden camera streams to save bandwidth.
-   - Card controls (**● REC / REC OFF**, **NV:AUTO/ON/OFF**, **SNAP**, **RENAME**, **FULL**) remain visible in both Grid and Focus views; timestamps are always burned into the bottom-left of every feed and recording. Toggling recording off immediately archives the current loop into **Recordings**.
-3. **Recordings Tab:**
-   - Filter clips by **Camera**, **Date**, or **★ LOCKED ONLY**, and browse the archive 25 clips per page using the bottom **← PREV / NEXT →** pagination bar.
-   - Use per-clip checkboxes (with **Shift+Click** range selection), **SELECT ALL** (scoped to the current page), and the trash **Delete** icon to purge multiple unlocked recordings at once (starred/locked clips remain protected).
-   - Select any clip to load it paused (automatically scrolling the video theater into view when scrolled down the list), then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, `0.5× / 1× / 2× / 4×` speed pills, **PREV / NEXT** loop navigation (stepping seamlessly across page boundaries), **STAR / LOCK** protection, **DOWNLOAD**, and **DELETE**.
+1. **Top bar:** Switch between **Cameras** and **Recordings**. The drive button shows the space used and opens **Storage**: the space limit, how long to keep clips, the clip length, and **Delete expired clips**.
+2. **Cameras:**
+   - **Grid** shows every camera; press a picture to open that camera in **Focus**, large beside its controls, while the other streams pause to save bandwidth. The buttons above it switch camera; **Grid** goes back.
+   - Labels on the picture say what is happening: **Recording** with its time, **Waiting for motion**, **Motion**, **Night vision**, or **No signal**. The red line along the bottom fills as the current clip gets longer.
+   - Each camera has three switches, saved on press: **Record** (Always, Motion, Off), **Sensitivity** (Off, Low, Med, High) and **Night vision** (Auto, On, Off). Turning recording off finishes the current clip at once and files it under **Recordings**.
+   - The round buttons take a snapshot, rename the camera, and go full screen. The time is always burned into the picture.
+   - **Find cameras** looks for newly plugged-in webcams.
+3. **Recordings:**
+   - Filter by **camera**, **date**, **Motion** or **Kept**, 25 clips a page.
+   - Pick a clip to load it paused, then press play. The strip under it marks where something moved, and the times beside **Motion at** play from there. Speeds are 0.5×, 1×, 2× and 4×; the arrows step to the newer or older clip, across pages.
+   - **Keep** protects a clip from automatic and manual deletion (the API calls this `locked`).
+   - Tick clips to delete several at once, with **Shift** for a range or **Select all** for the page. Kept clips can't be ticked.
+4. **Theme:** The switch at the bottom pins light or dark in this browser; until then the page follows the device.
 
 ---
 
@@ -297,6 +302,12 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
 ---
 
 ## 9. Changelog
+
+### `v0.9.0` — 2026-12-24
+- **New look (`static/`, `docs/DESIGN.md`):** The dashboard uses vishnugops.com's design system, in light and dark, with plain wording. Every feature, API call and alert link works as before.
+- **Direct settings:** Recording, motion sensitivity and night vision show all their options instead of a button that cycles, so changing one no longer passes through **Off**.
+- **Motion strip:** The player marks where in a clip something moved, above the jump buttons.
+- **Removed:** The Iosevka fonts, and **Back to grid** (the **Grid** switch does it).
 
 ### `v0.8.1` — 2026-12-13
 - **Alerts link to their clip (`notify.py`, `static/app.js`, `app.py`, `storage.py`):** Motion alerts carry **Watch clip** and **Live view** buttons. Alerts go out while the clip is still recording, so the link names the camera and time; the page waits for the clip to finish and then plays it.

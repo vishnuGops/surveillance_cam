@@ -3,35 +3,35 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="doc-source-sha256" content="d10c940b112cf69bf37463b21b727a85787831448284fe600d0ea16a3efb1416" />
+    <meta name="doc-source-sha256" content="23dad38811ca4c5daff8841225d449e77c4a8cbc4421ccd9633abc720539e4b2" />
     <title>EYEz — Project &amp; Architecture Documentation</title>
     <style>
       :root {
         color-scheme: dark;
-        --bg: #070708;
-        --surface: #0e0e11;
-        --surface-2: #15151a;
-        --border: #23232a;
-        --border-strong: #363642;
-        --text: #ededf0;
-        --muted: #848494;
-        --accent: #ff6a00;
-        --accent-soft: rgb(255 106 0 / 13%);
-        --code-bg: #050506;
+        --bg: #121212;
+        --surface: #202020;
+        --surface-2: #2f2f2f;
+        --border: #3d3d3d;
+        --border-strong: #5a5a5a;
+        --text: #f4f4f4;
+        --muted: #b5b5b5;
+        --accent: #f4f4f4;
+        --accent-soft: rgb(255 255 255 / 10%);
+        --code-bg: #0b0b0b;
         --radius: 4px;
       }
 
       :root[data-theme="light"] {
         color-scheme: light;
-        --bg: #f5f5f7;
-        --surface: #ffffff;
-        --surface-2: #ececf0;
-        --border: rgb(15 15 20 / 13%);
-        --border-strong: rgb(15 15 20 / 26%);
-        --text: #111114;
-        --muted: #52525c;
-        --accent: #d95700;
-        --accent-soft: rgb(217 87 0 / 10%);
+        --bg: #ffffff;
+        --surface: #f3f3f3;
+        --surface-2: #e6e6e6;
+        --border: #d4d4d4;
+        --border-strong: #a8a8a8;
+        --text: #141414;
+        --muted: #595959;
+        --accent: #141414;
+        --accent-soft: rgb(0 0 0 / 7%);
         --code-bg: #111114;
       }
 
@@ -50,7 +50,7 @@
         min-block-size: 100dvb;
         background: var(--bg);
         color: var(--text);
-        font-family: "Iosevka", ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-family: system-ui, sans-serif;
         line-height: 1.65;
       }
 
@@ -336,7 +336,7 @@
         <nav class="toc"><div class="toc">
 <ul>
 <li><a href="#1-overview">1. Overview</a><ul>
-<li><a href="#current-feature-set-v062">Current Feature Set (v0.6.2)</a></li>
+<li><a href="#current-feature-set-v090">Current Feature Set (v0.9.0)</a></li>
 </ul>
 </li>
 <li><a href="#2-system-architecture">2. System Architecture</a><ul>
@@ -366,6 +366,7 @@
 <li><a href="#7-web-dashboard-guide">7. Web Dashboard Guide</a></li>
 <li><a href="#8-keeping-docs-in-sync">8. Keeping Docs in Sync</a></li>
 <li><a href="#9-changelog">9. Changelog</a><ul>
+<li><a href="#v090-2026-12-24">v0.9.0 — 2026-12-24</a></li>
 <li><a href="#v081-2026-12-13">v0.8.1 — 2026-12-13</a></li>
 <li><a href="#v080-2026-12-02">v0.8.0 — 2026-12-02</a></li>
 <li><a href="#v072-2026-12-01">v0.7.2 — 2026-12-01</a></li>
@@ -391,7 +392,7 @@
 </nav>
         <div class="sync-meta">
           Synced from DOCUMENTATION.md<br />
-          SHA-256: d10c940b112c
+          SHA-256: 23dad38811ca
         </div>
       </aside>
 
@@ -402,17 +403,17 @@
 </blockquote>
 <hr />
 <h2 id="1-overview">1. Overview</h2>
-<p><strong>EYEz (<code>surveillance_cam</code>)</strong> is a lightweight, local-first multi-camera home surveillance application built with Python, FastAPI, OpenCV, and PyAV. It turns a Windows PC with one or more USB webcams into a matte-black &amp; tactical-orange Network Video Recorder (NVR) with continuous 5-minute H.264 loop recording, structured disk storage on <code>C:</code>, rolling retention cleanup, and a Batcomputer-inspired two-tab dashboard rendered entirely in <strong>Iosevka</strong>.</p>
-<h3 id="current-feature-set-v062">Current Feature Set (<code>v0.6.2</code>)</h3>
+<p><strong>EYEz (<code>surveillance_cam</code>)</strong> is a lightweight, local-first multi-camera home surveillance application built with Python, FastAPI, OpenCV, and PyAV. It turns a Windows PC with one or more USB webcams into a Network Video Recorder (NVR) with continuous 5-minute H.264 loop recording, structured disk storage on <code>C:</code>, rolling retention cleanup, and a two-tab dashboard in the look of vishnugops.com, light and dark (<code>docs/DESIGN.md</code>).</p>
+<h3 id="current-feature-set-v090">Current Feature Set (<code>v0.9.0</code>)</h3>
 <ul>
-<li><strong>Multi-Camera USB Auto-Discovery:</strong> Automatically scans connected USB webcams on startup and on demand (<code>SCAN USB</code>), pulls Windows PnP friendly device names, and persists per-camera configuration.</li>
+<li><strong>Multi-Camera USB Auto-Discovery:</strong> Automatically scans connected USB webcams on startup and on demand (<strong>Find cameras</strong>), pulls Windows PnP friendly device names, and persists per-camera configuration.</li>
 <li><strong>Live Multi-Camera Streaming (<code>30 FPS</code> MJPG):</strong> Independent background capture thread per camera using DirectShow constructor parameters (<code>CAP_PROP_FOURCC=MJPG</code>) serving simultaneous MJPEG viewers without hardware contention.</li>
 <li><strong>Continuous 5-Minute H.264 Loop Recording:</strong> Dedicated per-camera PyAV encoder thread recording browser-playable MP4 loops (<code>libx264</code> + <code>yuv420p</code> + <code>faststart</code>) with wall-clock PTS timing and auto-generated JPEG thumbnails.</li>
 <li><strong>Structured <code>C:\SurveillanceData</code> Storage:</strong> Organizes recordings by <code>&lt;camera_id&gt;/&lt;YYYY-MM-DD&gt;/&lt;HH-MM-SS&gt;.mp4</code> alongside <code>.jpg</code> thumbnails, <code>.meta.json</code> sidecars, snapshots, and <code>config.json</code>.</li>
 <li><strong>Rolling Storage Retention &amp; Star Protection:</strong> Automatically deletes the oldest unstarred clips past the configured size cap (default <strong>50 GB</strong>) or retention window (default <strong>7 days</strong>). Starred/locked clips are immune to automatic cleanup and manual deletion.</li>
-<li><strong>EYEz Two-Tab Tactical Dashboard (Matte Black + Orange + Iosevka):</strong></li>
-<li><strong>Cameras (<code>01</code>):</strong> Multi-column Grid view with labeled camera cards (<code>CH-01 // NAME</code>), targeting reticles, click-to-focus cards, expansion standby slot when 1 camera is connected, and full-width Focus theater with <code>← BACK TO GRID</code> and channel switcher pills.</li>
-<li><strong>Recordings (<code>02</code>):</strong> Integrated HTML5 <code>&lt;video&gt;</code> theater with HTTP <code>206 Partial Content</code> scrubbing, <code>0.5× / 1× / 2× / 4×</code> speed controls, prev/next loop stepping, camera/date/locked filters, star/lock toggle, download, and delete.</li>
+<li><strong>Two-Tab Dashboard (light and dark):</strong></li>
+<li><strong>Cameras:</strong> Multi-column Grid view with labeled camera cards , recording, sensitivity and night vision switches on each, an <strong>Add a camera</strong> card when 1 camera is connected, and a Focus view with one large camera beside its controls.</li>
+<li><strong>Recordings:</strong> Integrated HTML5 <code>&lt;video&gt;</code> theater with HTTP <code>206 Partial Content</code> scrubbing, <code>0.5× / 1× / 2× / 4×</code> speed controls, prev/next loop stepping, a strip showing where something moved, camera/date/motion/kept filters, <strong>Keep</strong>, download, and delete.</li>
 </ul>
 <hr />
 <h2 id="2-system-architecture">2. System Architecture</h2>
@@ -459,15 +460,19 @@
 </tr>
 <tr>
 <td><code>static/styles.css</code></td>
-<td>Matte-black + tactical-orange EYEz design system with bundled <code>Iosevka</code> <code>@font-face</code> rules, corner targeting reticles, CSS Grid, and container queries (<code>@container</code>).</td>
+<td>The design system: tokens written once as <code>light-dark()</code>, shared looks, components, then each page. Rules in <code>docs/DESIGN.md</code>.</td>
 </tr>
 <tr>
 <td><code>static/fonts/</code></td>
-<td>Locally bundled <code>Iosevka</code> Latin <code>.woff2</code> weights (<code>400</code>, <code>500</code>, <code>600</code>, <code>700</code>) for 100% offline localhost rendering.</td>
+<td>Locally bundled Big Shoulders and Instrument Sans (variable <code>.woff2</code>, OFL in <code>OFL.txt</code>), so the page works offline.</td>
 </tr>
 <tr>
 <td><code>static/app.js</code></td>
-<td>State management, camera wall reconciliation, bandwidth-saving stream pausing on tab switch, recording theater controls, and API polling.</td>
+<td>Theme, state management, camera wall reconciliation, bandwidth-saving stream pausing on tab switch, recording theater controls, and API polling.</td>
+</tr>
+<tr>
+<td><code>static/map.js</code></td>
+<td>The still survey map drawn behind the page on a canvas.</td>
 </tr>
 <tr>
 <td><code>scripts/sync_docs.py</code></td>
@@ -581,8 +586,8 @@
 </tr>
 <tr>
 <td><strong>ADR-11</strong></td>
-<td><strong>Locally bundled <code>Iosevka</code> <code>.woff2</code> + Matte-Black/Orange EYEz UI</strong></td>
-<td>Bundling <code>Iosevka</code> (<code>400–700</code>) under <code>static/fonts/</code> guarantees crisp Batcomputer typography with zero external CDN dependency on localhost, while click-to-focus grid cards keep multi-camera switching immediate and intuitive.</td>
+<td><strong>vishnugops.com's design system, ported to plain CSS, with bundled fonts</strong></td>
+<td>One look across the owner's sites. The system is copied, not shared, so EYEz stays build-free and works without internet; <code>docs/DESIGN.md</code> holds the rules. Replaced the matte-black and orange Iosevka look in <code>v0.9.0</code>.</td>
 </tr>
 <tr>
 <td><strong>ADR-12</strong></td>
@@ -963,15 +968,19 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
 <hr />
 <h2 id="7-web-dashboard-guide">7. Web Dashboard Guide</h2>
 <ol>
-<li><strong>Header Bar (<code>EYEz</code>):</strong> Switch between <code>01 CAMERAS</code> and <code>02 RECORDINGS</code>, click the <strong>VAULT</strong> pill to inspect <code>C:</code> disk space and adjust retention limits, or click <strong>SCAN USB</strong> after plugging in additional webcams.</li>
-<li><strong>Cameras Tab:</strong>
-   - <strong>GRID view:</strong> Shows available cameras as named tactical cards (<code>CH-01 // CAMERA NAME</code>) in a multi-column grid with targeting reticles; clicking any card header or video viewport immediately focuses that camera.
-   - <strong>FOCUS view:</strong> Expands the selected camera full-width with a top command strip (<code>← BACK TO GRID</code> + channel switcher pills) while pausing hidden camera streams to save bandwidth.
-   - Card controls (<strong>● REC / REC OFF</strong>, <strong>NV:AUTO/ON/OFF</strong>, <strong>SNAP</strong>, <strong>RENAME</strong>, <strong>FULL</strong>) remain visible in both Grid and Focus views; timestamps are always burned into the bottom-left of every feed and recording. Toggling recording off immediately archives the current loop into <strong>Recordings</strong>.</li>
-<li><strong>Recordings Tab:</strong>
-   - Filter clips by <strong>Camera</strong>, <strong>Date</strong>, or <strong>★ LOCKED ONLY</strong>, and browse the archive 25 clips per page using the bottom <strong>← PREV / NEXT →</strong> pagination bar.
-   - Use per-clip checkboxes (with <strong>Shift+Click</strong> range selection), <strong>SELECT ALL</strong> (scoped to the current page), and the trash <strong>Delete</strong> icon to purge multiple unlocked recordings at once (starred/locked clips remain protected).
-   - Select any clip to load it paused (automatically scrolling the video theater into view when scrolled down the list), then click the centered tactical Play/Pause overlay to watch with native timeline scrubbing, <code>0.5× / 1× / 2× / 4×</code> speed pills, <strong>PREV / NEXT</strong> loop navigation (stepping seamlessly across page boundaries), <strong>STAR / LOCK</strong> protection, <strong>DOWNLOAD</strong>, and <strong>DELETE</strong>.</li>
+<li><strong>Top bar:</strong> Switch between <strong>Cameras</strong> and <strong>Recordings</strong>. The drive button shows the space used and opens <strong>Storage</strong>: the space limit, how long to keep clips, the clip length, and <strong>Delete expired clips</strong>.</li>
+<li><strong>Cameras:</strong>
+   - <strong>Grid</strong> shows every camera; press a picture to open that camera in <strong>Focus</strong>, large beside its controls, while the other streams pause to save bandwidth. The buttons above it switch camera; <strong>Grid</strong> goes back.
+   - Labels on the picture say what is happening: <strong>Recording</strong> with its time, <strong>Waiting for motion</strong>, <strong>Motion</strong>, <strong>Night vision</strong>, or <strong>No signal</strong>. The red line along the bottom fills as the current clip gets longer.
+   - Each camera has three switches, saved on press: <strong>Record</strong> (Always, Motion, Off), <strong>Sensitivity</strong> (Off, Low, Med, High) and <strong>Night vision</strong> (Auto, On, Off). Turning recording off finishes the current clip at once and files it under <strong>Recordings</strong>.
+   - The round buttons take a snapshot, rename the camera, and go full screen. The time is always burned into the picture.
+   - <strong>Find cameras</strong> looks for newly plugged-in webcams.</li>
+<li><strong>Recordings:</strong>
+   - Filter by <strong>camera</strong>, <strong>date</strong>, <strong>Motion</strong> or <strong>Kept</strong>, 25 clips a page.
+   - Pick a clip to load it paused, then press play. The strip under it marks where something moved, and the times beside <strong>Motion at</strong> play from there. Speeds are 0.5×, 1×, 2× and 4×; the arrows step to the newer or older clip, across pages.
+   - <strong>Keep</strong> protects a clip from automatic and manual deletion (the API calls this <code>locked</code>).
+   - Tick clips to delete several at once, with <strong>Shift</strong> for a range or <strong>Select all</strong> for the page. Kept clips can't be ticked.</li>
+<li><strong>Theme:</strong> The switch at the bottom pins light or dark in this browser; until then the page follows the device.</li>
 </ol>
 <hr />
 <h2 id="8-keeping-docs-in-sync">8. Keeping Docs in Sync</h2>
@@ -984,6 +993,13 @@ ssh -L 8000:127.0.0.1:8000 &lt;pi&gt;   # then open http://127.0.0.1:8000
 </code></pre>
 <hr />
 <h2 id="9-changelog">9. Changelog</h2>
+<h3 id="v090-2026-12-24"><code>v0.9.0</code> — 2026-12-24</h3>
+<ul>
+<li><strong>New look (<code>static/</code>, <code>docs/DESIGN.md</code>):</strong> The dashboard uses vishnugops.com's design system, in light and dark, with plain wording. Every feature, API call and alert link works as before.</li>
+<li><strong>Direct settings:</strong> Recording, motion sensitivity and night vision show all their options instead of a button that cycles, so changing one no longer passes through <strong>Off</strong>.</li>
+<li><strong>Motion strip:</strong> The player marks where in a clip something moved, above the jump buttons.</li>
+<li><strong>Removed:</strong> The Iosevka fonts, and <strong>Back to grid</strong> (the <strong>Grid</strong> switch does it).</li>
+</ul>
 <h3 id="v081-2026-12-13"><code>v0.8.1</code> — 2026-12-13</h3>
 <ul>
 <li><strong>Alerts link to their clip (<code>notify.py</code>, <code>static/app.js</code>, <code>app.py</code>, <code>storage.py</code>):</strong> Motion alerts carry <strong>Watch clip</strong> and <strong>Live view</strong> buttons. Alerts go out while the clip is still recording, so the link names the camera and time; the page waits for the clip to finish and then plays it.</li>

@@ -36,30 +36,30 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     <style>
       :root {{
         color-scheme: dark;
-        --bg: #070708;
-        --surface: #0e0e11;
-        --surface-2: #15151a;
-        --border: #23232a;
-        --border-strong: #363642;
-        --text: #ededf0;
-        --muted: #848494;
-        --accent: #ff6a00;
-        --accent-soft: rgb(255 106 0 / 13%);
-        --code-bg: #050506;
+        --bg: #121212;
+        --surface: #202020;
+        --surface-2: #2f2f2f;
+        --border: #3d3d3d;
+        --border-strong: #5a5a5a;
+        --text: #f4f4f4;
+        --muted: #b5b5b5;
+        --accent: #f4f4f4;
+        --accent-soft: rgb(255 255 255 / 10%);
+        --code-bg: #0b0b0b;
         --radius: 4px;
       }}
 
       :root[data-theme="light"] {{
         color-scheme: light;
-        --bg: #f5f5f7;
-        --surface: #ffffff;
-        --surface-2: #ececf0;
-        --border: rgb(15 15 20 / 13%);
-        --border-strong: rgb(15 15 20 / 26%);
-        --text: #111114;
-        --muted: #52525c;
-        --accent: #d95700;
-        --accent-soft: rgb(217 87 0 / 10%);
+        --bg: #ffffff;
+        --surface: #f3f3f3;
+        --surface-2: #e6e6e6;
+        --border: #d4d4d4;
+        --border-strong: #a8a8a8;
+        --text: #141414;
+        --muted: #595959;
+        --accent: #141414;
+        --accent-soft: rgb(0 0 0 / 7%);
         --code-bg: #111114;
       }}
 
@@ -78,7 +78,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         min-block-size: 100dvb;
         background: var(--bg);
         color: var(--text);
-        font-family: "Iosevka", ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-family: system-ui, sans-serif;
         line-height: 1.65;
       }}
 

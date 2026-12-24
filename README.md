@@ -37,11 +37,12 @@
 |---|---|
 | 🎥 **Live view** | Every camera in a grid; click one to focus it full width. Works on a phone. |
 | ⏺️ **24/7 or motion recording** | Continuous 5-minute H.264 MP4 loops or motion-triggered clips with 4s pre-roll and 10s post-roll. Uses the Pi's hardware encoder on a Raspberry Pi. |
-| 🗂️ **Recordings browser** | Filter by camera, date, ★ locked, or ⚡ motion; jump straight to motion timestamps; scrub, play at 0.5×–4×, download, or bulk-delete. |
-| ⭐ **Protect clips** | Star a clip and it is never deleted, either automatically or by accident. |
+| 🗂️ **Recordings browser** | Filter by camera, date, motion or kept clips; see on a strip where something moved and jump there; scrub, play at 0.5×–4×, download, or bulk-delete. |
+| ⭐ **Keep clips** | Press **Keep** on a clip and it is never deleted, either automatically or by accident. |
+| 🌗 **Light and dark** | Follows your device until you pick one with the switch at the bottom of the page. |
 | 🧹 **Automatic cleanup** | Keeps recordings under a size cap and an age limit (for example 40 GB / 7 days), oldest first. |
 | 🌙 **Night vision** | Brightens dark scenes automatically, with hysteresis so flickering lights don't toggle it. |
-| ⚡ **Motion detection** | Lightweight EMA frame-differencing detector (`low` / `medium` / `high` / `off`). Supports both 24/7 tagged loops with jump-to-motion timestamps & thumbnails and motion-triggered recording (`REC:24/7` / `REC:MOT` / `REC:OFF`) with pre-roll and post-roll. |
+| ⚡ **Motion detection** | Lightweight EMA frame-differencing detector (`low` / `medium` / `high` / `off`). Supports both 24/7 tagged loops with jump-to-motion timestamps & thumbnails and motion-triggered recording (**Record**: Always / Motion / Off) with pre-roll and post-roll. |
 | 📲 **Telegram alerts** | On the Pi: a photo when there's motion and a warning when a camera or the recorder stops working. [Set it up](#telegram-alerts). |
 | 🔌 **Plug and play** | Finds USB webcams on its own and remembers their names and settings across restarts. On Linux they're matched by device ID, so moving one to another USB port is fine. |
 | 🔒 **Private by default** | Listens on `127.0.0.1` only. Remote access goes through your own Tailscale network, never the public internet. |
@@ -51,18 +52,18 @@
 
 ## Screenshots
 
-**Recordings:** filter by camera, date, ★ locked, or ⚡ motion, jump straight to detected motion timestamps, scrub, and star clips to keep.
+**Recordings:** filter by camera, date, motion or kept clips, jump straight to where something moved, scrub, and keep the clips that matter.
 
 ![Recordings tab](docs/images/recordings.png)
 
 <table>
   <tr>
-    <td width="68%"><b>Camera grid</b>: live <code>MOTION</code> alerts, <code>◎ ARMED · MOT</code> standby, recording mode &amp; sensitivity controls per camera.<br><br><img src="docs/images/cameras-grid.png" alt="Camera grid"></td>
+    <td width="68%"><b>Camera grid</b>: what each camera is doing, with recording, motion sensitivity and night vision set right on it.<br><br><img src="docs/images/cameras-grid.png" alt="Camera grid"></td>
     <td width="32%"><b>On a phone</b><br><br><img src="docs/images/mobile.png" alt="EYEz on a phone"></td>
   </tr>
 </table>
 
-**Vault:** storage use, plus the size cap, the retention window and the clip length.
+**Storage:** space used, plus the size cap, the retention window and the clip length.
 
 ![Storage settings](docs/images/storage-settings.png)
 
@@ -103,18 +104,18 @@ Every camera runs an **EMA (exponential moving average) frame-differencing** det
 
 ```mermaid
 flowchart LR
-    idle["◎ ARMED · MOT<br/>4s compressed JPEG pre-roll"] -->|"2-frame EMA trigger<br/>(5 FPS, 160x90 luma)"| active["● REC · MOTION<br/>Flush pre-roll + encode H.264"]
+    idle["Waiting for motion<br/>4s compressed JPEG pre-roll"] -->|"2-frame EMA trigger<br/>(5 FPS, 160x90 luma)"| active["Recording<br/>Flush pre-roll + encode H.264"]
     active -->|"peak motion score"| thumb["Upgrade .jpg thumbnail<br/>to peak-motion frame"]
-    active -->|"10s post-roll<br/>after motion ends"| done["Save .mp4 + .meta.json<br/>with JUMP TO MOTION times"]
+    active -->|"10s post-roll<br/>after motion ends"| done["Save .mp4 + .meta.json<br/>with motion times"]
 ```
 
-Click the **recording button** on any camera card to cycle modes (`● REC:24/7` → `◎ REC:MOT` → `REC:OFF`), and click **`MD:MED`** to cycle sensitivity (`MD:MED` → `MD:HI` → `MD:LOW` → `MD:OFF`):
+Every camera has a **Record** switch (Always, Motion, Off) and a **Sensitivity** switch (Off, Low, Med, High):
 
-| Mode | Button | What it records | Motion features |
+| Mode | Record | What it records | Motion features |
 |---|---|---|---|
-| **Continuous + Tagged** *(default)* | `● REC:24/7` | Continuous 5-minute H.264 loops around the clock | Tags `has_motion` + clickable `JUMP TO MOTION` timestamps in `*.meta.json`, upgrades clip thumbnail to peak motion, live `MOTION` pill |
-| **Motion-Triggered** | `◎ REC:MOT` | Waits in `◎ ARMED · MOT` standby; records only when motion triggers | Prepends **4s pre-roll** from RAM (`~8–10 MB`/cam), records until **10s post-roll** after motion stops, publishes clip immediately |
-| **Off** | `REC:OFF` | No recording (live view stays active) | Live `MOTION` HUD badge still works unless sensitivity is set to `MD:OFF` |
+| **Continuous + Tagged** *(default)* | Always | Continuous 5-minute H.264 loops around the clock | Tags `has_motion` + clickable **Motion at** times in `*.meta.json`, upgrades clip thumbnail to peak motion, live **Motion** label |
+| **Motion-Triggered** | Motion | Shows **Waiting for motion**; records only when motion triggers | Prepends **4s pre-roll** from RAM (`~8–10 MB`/cam), records until **10s post-roll** after motion stops, publishes clip immediately |
+| **Off** | Off | No recording (live view stays active) | The live **Motion** label still works unless **Sensitivity** is Off |
 
 ---
 
@@ -268,7 +269,7 @@ Most day-to-day settings (storage cap, retention, clip length, camera names, nig
 <details>
 <summary><b>How much disk space do I need?</b></summary>
 
-It depends on how much the scene moves. On a Pi at the defaults, a mostly still room measured about **340 kbit/s ≈ 3.7 GB per camera per day**; a busy scene can approach the 1200 kbit/s cap (≈ 13 GB per day). The size cap and the age limit both apply, whichever is hit first, and starred clips are never removed. On a Pi, a USB drive for `SURVEILLANCE_DATA_DIR` saves wear on the SD card.
+It depends on how much the scene moves. On a Pi at the defaults, a mostly still room measured about **340 kbit/s ≈ 3.7 GB per camera per day**; a busy scene can approach the 1200 kbit/s cap (≈ 13 GB per day). The size cap and the age limit both apply, whichever is hit first, and kept clips are never removed. On a Pi, a USB drive for `SURVEILLANCE_DATA_DIR` saves wear on the SD card.
 
 </details>
 
@@ -288,7 +289,7 @@ The full list (including `SURVEILLANCE_PIPELINE`, `SURVEILLANCE_ENCODER` and `SU
         └── 2026-11-30/
             ├── 09-20-00.mp4       # 5-minute clip, plays in any browser
             ├── 09-20-00.jpg       # thumbnail (peak-motion frame when motion occurs)
-            └── 09-20-00.meta.json # times, size, motion timestamps, starred or not
+            └── 09-20-00.meta.json # times, size, motion timestamps, kept or not
 ```
 
 ### Copy clips to another computer
@@ -302,7 +303,7 @@ python backup_clips.py --url https://<machine-name>.<your-tailnet>.ts.net:8443 -
 
 That computer fetches the clips, so the camera machine never holds a password for it. Clips already copied are skipped,
 and copies past the age or size limit are deleted, oldest first. Deleting a clip in EYEz does not delete its copy, and
-starred clips are not exempt from the limits.
+kept clips are not exempt from the limits.
 
 Add `--report` and it tells EYEz how it went. With [Telegram alerts](#telegram-alerts) set up, you get a silent message
 when it worked and a normal one when clips failed. Set `NOTIFY_BACKUP_BY` to also hear when no report arrived at all.
@@ -313,14 +314,14 @@ when it worked and a normal one when clips failed. Set `NOTIFY_BACKUP_BY` to als
 
 | Problem | What to check |
 |---|---|
-| **Camera not listed** | Click **SCAN USB**. On the Pi, check `ls /dev/v4l/by-id/` and that the user is in the `video` group (`install.sh` adds it; log in again after). |
+| **Camera not listed** | Press **Find cameras**. On the Pi, check `ls /dev/v4l/by-id/` and that the user is in the `video` group (`install.sh` adds it; log in again after). |
 | **Page shows 502 right after a reboot** | EYEz is still starting. It takes about a minute on a Pi 3B+, so refresh shortly. |
 | **Pi is slow, drops frames or corrupts its SD card** | Almost always power. `vcgencmd get_throttled` should say `0x0`; use the official supply and a short, thick cable, or a powered USB hub for the cameras. |
 | **Low frame rate in a dark room** | Many webcams slow down in low light. On Linux EYEz turns that off (`exposure_dynamic_framerate=0`); on Windows, more light helps. |
 | **Recordings won't play** | Only finished clips are listed. The current clip appears when its 5 minutes are up or when recording is turned off. |
 | **Can't reach it from my phone** | Make sure Tailscale is on, on the phone, and use `https://…:8443`. `tailscale serve status` on the camera machine shows the route. |
 | **No Telegram alerts** | Tap **Status** in the chat: motion alerts may be snoozed. No answer at all: `journalctl -u eyez-notify -n 20` on the Pi. |
-| **Too many motion alerts** | Click `MD:MED` on the camera card to lower its sensitivity, or raise `NOTIFY_COOLDOWN_SECONDS` and run `deploy.sh --notify` again. |
+| **Too many motion alerts** | Lower **Sensitivity** on the camera, or raise `NOTIFY_COOLDOWN_SECONDS` and run `deploy.sh --notify` again. |
 
 ---
 
@@ -331,12 +332,12 @@ when it worked and a normal one when clips failed. Set `NOTIFY_BACKUP_BY` to als
 | `app.py` | FastAPI server: live streams, recordings, storage API, and the CLI |
 | `camera.py` | Finds webcams and runs one capture thread per camera |
 | `recorder.py` | Encodes frames into rotating H.264 MP4 clips and thumbnails |
-| `storage.py` | File layout, the clip index, starring, and cleanup |
+| `storage.py` | File layout, the clip index, kept clips, and cleanup |
 | `night_vision.py` | Low-light enhancement |
 | `motion.py` | Lightweight EMA frame-differencing motion detector |
 | `notify.py` | Telegram alerts (its own service on the Pi) |
 | `config.py` | Settings and `config.json` |
-| `static/` | The web dashboard (plain HTML/CSS/JS, bundled Iosevka font) |
+| `static/` | The web dashboard (plain HTML/CSS/JS, bundled fonts). Its look: [`docs/DESIGN.md`](docs/DESIGN.md) |
 | `eyez_service.py` | Windows tray app and watchdog |
 | `scripts/backup_clips.py` | Copies clips to another computer, run from there |
 | `scripts/*.ps1` | Windows autostart, status and Tailscale setup |

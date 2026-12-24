@@ -33,12 +33,12 @@
     },
     playbackSpeed: 1,
     renamingCameraId: null,
-    lastFocusBarSig: "",
+    lastPickerSig: "",
     lastCameraFilterSig: "",
     cameraOnlineState: new Map(),
     streamReconnectTimers: new Map(),
     streamBackoffMs: new Map(),
-    isFetchingCameras: false,
+    pendingSettings: new Map(), // "cam-0:record_mode" -> the press being saved
     recordingsReqSeq: 0,
     isPaging: false,
   };
@@ -59,11 +59,7 @@
 
   const cameraWall = document.getElementById("camera-wall");
   const focusBar = document.getElementById("focus-bar");
-  const focusStrip = document.getElementById("focus-strip");
-  const btnBackToGrid = document.getElementById("btn-back-to-grid");
-  const camerasEmpty = document.getElementById("cameras-empty");
-  const cameraModeLabel = document.getElementById("camera-mode-label");
-  const cameraToolbarHint = document.getElementById("camera-toolbar-hint");
+  const layoutChoice = document.getElementById("layout-choice");
   const btnLayoutGrid = document.getElementById("btn-layout-grid");
   const btnLayoutFocus = document.getElementById("btn-layout-focus");
 
@@ -71,17 +67,19 @@
   const videoCenterOverlay = document.getElementById("video-center-overlay");
   const btnCenterAction = document.getElementById("btn-center-action");
   const centerBufferRing = document.getElementById("center-buffer-ring");
-  const theaterCard = document.querySelector(".theater-card");
+  const player = document.getElementById("player");
   const theaterPlaceholder = document.getElementById("theater-placeholder");
   const theaterBar = document.getElementById("theater-bar");
   const playerClipTitle = document.getElementById("player-clip-title");
   const playerClipMeta = document.getElementById("player-clip-meta");
-  const playerLockedBadge = document.getElementById("player-locked-badge");
-  const playerMotionBadge = document.getElementById("player-motion-badge");
+  const playerClipTime = document.getElementById("player-clip-time");
+  const playerMotion = document.getElementById("player-motion");
+  const playerMotionTrack = document.getElementById("player-motion-track");
   const playerMotionEvents = document.getElementById("player-motion-events");
   const btnPrevClip = document.getElementById("btn-prev-clip");
   const btnNextClip = document.getElementById("btn-next-clip");
   const btnToggleStar = document.getElementById("btn-toggle-star");
+  const starLabel = document.getElementById("star-label");
   const btnDownloadClip = document.getElementById("btn-download-clip");
   const btnDeleteClip = document.getElementById("btn-delete-clip");
   const speedButtons = Array.from(document.querySelectorAll("[data-speed]"));
@@ -95,8 +93,7 @@
   const clipSelectedLabel = document.getElementById("clip-selected-label");
   const btnDeleteSelected = document.getElementById("btn-delete-selected");
   const clipCountLabel = document.getElementById("clip-count-label");
-  const clipStorageLabel = document.getElementById("clip-storage-label");
-  const clipLibrary = document.querySelector(".clip-library");
+  const library = document.getElementById("library");
   const clipList = document.getElementById("clip-list");
   const recordingsEmpty = document.getElementById("recordings-empty");
   const clipPagination = document.getElementById("clip-pagination");
@@ -113,6 +110,9 @@
   const modalRecUsed = document.getElementById("modal-rec-used");
   const modalRecCount = document.getElementById("modal-rec-count");
   const modalDiskFree = document.getElementById("modal-disk-free");
+  const modalRecCap = document.getElementById("modal-rec-cap");
+  const modalRecKept = document.getElementById("modal-rec-kept");
+  const modalGauge = document.getElementById("modal-gauge");
   const inputMaxGb = document.getElementById("input-max-gb");
   const inputMaxDays = document.getElementById("input-max-days");
   const inputSegMinutes = document.getElementById("input-seg-minutes");
@@ -124,22 +124,60 @@
   const formRename = document.getElementById("form-rename");
   const inputCameraName = document.getElementById("input-camera-name");
 
+  const dialogConfirm = document.getElementById("dialog-confirm");
+  const confirmTitle = document.getElementById("dialog-confirm-title");
+  const confirmText = document.getElementById("dialog-confirm-text");
+
+  const storageNote = document.getElementById("storage-note");
+  const btnTheme = document.getElementById("btn-theme");
   const toastEl = document.getElementById("toast");
   let toastTimer = null;
 
   // ---------------- HELPERS ----------------
   function showToast(message) {
-    toastEl.textContent = message.toUpperCase();
-    toastEl.hidden = false;
+    // Hidden and shown again, so it lands above a dialog opened since.
+    if (toastEl.matches(":popover-open")) toastEl.hidePopover();
+    toastEl.showPopover();
+    toastEl.textContent = message;
     window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => {
-      toastEl.hidden = true;
-    }, 3200);
+    toastTimer = window.setTimeout(() => toastEl.hidePopover(), 3200);
+  }
+
+  // Screen readers announce a live region again on every write, so write only what changed.
+  function setText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  function icon(name, className = "") {
+    return `<svg class="icon ${className}" aria-hidden="true"><use href="#i-${name}" /></svg>`;
+  }
+
+  function plural(count, word) {
+    return `${count} ${word}${count === 1 ? "" : "s"}`;
+  }
+
+  // Resolves to true only when the delete button was pressed.
+  function confirmDelete(title, text) {
+    confirmTitle.textContent = title;
+    confirmText.textContent = text;
+    dialogConfirm.returnValue = "";
+    dialogConfirm.showModal();
+    return new Promise((resolve) => {
+      dialogConfirm.addEventListener(
+        "close",
+        () => resolve(dialogConfirm.returnValue === "yes"),
+        { once: true }
+      );
+    });
+  }
+
+  function formatGb(bytes) {
+    return (Number(bytes || 0) / 1024 ** 3).toFixed(1);
   }
 
   function formatBytes(bytes) {
     const val = Number(bytes || 0);
-    if (val >= 1024 ** 3) return `${(val / 1024 ** 3).toFixed(2)} GB`;
+    if (val >= 1024 ** 3) return `${formatGb(val)} GB`;
     if (val >= 1024 ** 2) return `${(val / 1024 ** 2).toFixed(1)} MB`;
     if (val >= 1024) return `${(val / 1024).toFixed(0)} KB`;
     return `${val} B`;
@@ -147,38 +185,28 @@
 
   function formatDuration(seconds) {
     const total = Math.max(0, Math.round(Number(seconds || 0)));
-    const mins = Math.floor(total / 60);
-    const secs = total % 60;
-    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
   }
 
-  function formatChannel(index) {
-    return `CH-${String(Number(index) + 1).padStart(2, "0")}`;
-  }
-
-  function formatClipTime(isoString) {
+  // "Today, 8:02:00 AM", "Yesterday, …", or the date.
+  function formatClipDateTime(isoString, { seconds = true } = {}) {
     if (!isoString) return "--";
     const dt = new Date(isoString);
     if (Number.isNaN(dt.getTime())) return isoString;
-    return dt.toLocaleTimeString([], {
-      hour: "2-digit",
+    const time = dt.toLocaleTimeString([], {
+      hour: "numeric",
       minute: "2-digit",
-      second: "2-digit",
+      second: seconds ? "2-digit" : undefined,
     });
+    const day = new Date();
+    if (dt.toDateString() === day.toDateString()) return `Today, ${time}`;
+    day.setDate(day.getDate() - 1);
+    if (dt.toDateString() === day.toDateString()) return `Yesterday, ${time}`;
+    return `${formatDate(dt)}, ${time}`;
   }
 
-  function formatClipDateTime(isoString) {
-    if (!isoString) return "--";
-    const dt = new Date(isoString);
-    if (Number.isNaN(dt.getTime())) return isoString;
-    return dt.toLocaleString([], {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+  function formatDate(dt) {
+    return dt.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
   }
 
   async function apiJson(url, options = {}) {
@@ -203,18 +231,43 @@
     return response.json();
   }
 
+  // ---------------- THEME ----------------
+  // Follows the system until pinned here; the script in <head> applies a pinned one.
+  const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+  function syncTheme() {
+    const pinned = document.documentElement.dataset.theme;
+    const dark = pinned ? pinned === "dark" : systemDark.matches;
+    btnTheme.classList.toggle("is-dark", dark);
+    btnTheme.setAttribute("aria-label", dark ? "Use the light theme" : "Use the dark theme");
+  }
+
+  btnTheme.addEventListener("click", () => {
+    const next = btnTheme.classList.contains("is-dark") ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem("theme", next);
+    } catch {
+      // storage blocked: it lasts until the page closes
+    }
+    syncTheme();
+  });
+  systemDark.addEventListener("change", syncTheme);
+  syncTheme();
+
   // ---------------- TAB NAVIGATION ----------------
   function setActiveTab(tab) {
     state.activeTab = tab;
     const isCameras = tab === "cameras";
 
-    tabCameras.classList.toggle("is-active", isCameras);
-    tabCameras.setAttribute("aria-selected", String(isCameras));
-    panelCameras.hidden = !isCameras;
-
-    tabRecordings.classList.toggle("is-active", !isCameras);
-    tabRecordings.setAttribute("aria-selected", String(!isCameras));
-    panelRecordings.hidden = isCameras;
+    [
+      [tabCameras, panelCameras, isCameras],
+      [tabRecordings, panelRecordings, !isCameras],
+    ].forEach(([button, panel, active]) => {
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+      panel.hidden = !active;
+    });
 
     syncStreamSources();
     if (!isCameras) {
@@ -222,8 +275,18 @@
     }
   }
 
-  tabCameras.addEventListener("click", () => setActiveTab("cameras"));
-  tabRecordings.addEventListener("click", () => setActiveTab("recordings"));
+  [tabCameras, tabRecordings].forEach((button) => {
+    button.addEventListener("click", () => {
+      setActiveTab(button === tabCameras ? "cameras" : "recordings");
+      window.scrollTo(0, 0);
+    });
+    button.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      const other = button === tabCameras ? tabRecordings : tabCameras;
+      other.focus();
+      other.click();
+    });
+  });
 
   function clearStreamReconnect(camId) {
     const timer = state.streamReconnectTimers.get(camId);
@@ -271,10 +334,10 @@
   }
 
   function syncStreamSources() {
-    const cards = cameraWall.querySelectorAll(".cam-card");
+    const cards = cameraWall.querySelectorAll(".cam");
     cards.forEach((card) => {
       const camId = card.dataset.camId;
-      const img = card.querySelector("img.cam-stream-img");
+      const img = card.querySelector("img");
       if (!img) return;
 
       if (shouldCameraStream(camId)) {
@@ -290,168 +353,185 @@
     state.layout = mode;
     if (focusId) {
       state.focusedCameraId = focusId;
-    } else if (!state.focusedCameraId && state.cameras.length > 0) {
-      state.focusedCameraId = state.cameras[0].id;
     }
-
-    cameraWall.dataset.layout = mode;
-    btnLayoutGrid.classList.toggle("is-active", mode === "grid");
-    btnLayoutGrid.setAttribute("aria-pressed", String(mode === "grid"));
-    btnLayoutFocus.classList.toggle("is-active", mode === "focus");
-    btnLayoutFocus.setAttribute("aria-pressed", String(mode === "focus"));
-
-    updateFocusClasses();
+    syncLayout();
     syncStreamSources();
-    updateCameraToolbarCopy();
   }
 
-  function updateCameraToolbarCopy() {
-    const mins = Math.round((state.settings?.segment_duration_seconds || 300) / 60);
-    const dataDir = state.settings?.data_dir || "C:\\SurveillanceData";
-    if (state.layout === "focus") {
-      const focused = state.cameras.find((c) => c.id === state.focusedCameraId);
-      cameraModeLabel.textContent = focused
-        ? `FOCUS // ${formatChannel(focused.index)} ${focused.name.toUpperCase()}`
-        : "FOCUS // THEATER";
-      cameraToolbarHint.textContent = `SINGLE-FEED LOCK · ${mins}-MIN H.264 LOOPS → ${dataDir}`;
-    } else {
-      cameraModeLabel.textContent = "MATRIX // GRID VIEW";
-      cameraToolbarHint.textContent = `CLICK ANY CAMERA CARD TO FOCUS · ${mins}-MIN H.264 LOOPS → ${dataDir}`;
+  function syncLayout() {
+    const hasCameras = state.cameras.length > 0;
+    // The focused camera can be gone after a scan: fall back to the first.
+    if (!state.cameras.some((c) => c.id === state.focusedCameraId)) {
+      state.focusedCameraId = hasCameras ? state.cameras[0].id : null;
     }
-  }
 
-  function updateFocusClasses() {
-    cameraWall.querySelectorAll(".cam-card").forEach((card) => {
-      card.classList.toggle(
-        "is-focused",
-        card.dataset.camId === state.focusedCameraId
-      );
+    layoutChoice.hidden = !hasCameras;
+    cameraWall.dataset.layout = hasCameras ? state.layout : "grid";
+    btnLayoutGrid.setAttribute("aria-pressed", String(state.layout === "grid"));
+    btnLayoutFocus.setAttribute("aria-pressed", String(state.layout === "focus"));
+
+    cameraWall.querySelectorAll(".cam").forEach((card) => {
+      card.classList.toggle("is-focused", card.dataset.camId === state.focusedCameraId);
     });
-    renderFocusBar();
+    renderPicker();
   }
 
-  function renderFocusBar() {
-    const inFocus = state.layout === "focus" && state.cameras.length > 0;
-    focusBar.hidden = !inFocus;
-    if (!inFocus) {
-      state.lastFocusBarSig = "";
-      return;
+  function renderPicker() {
+    focusBar.hidden = state.layout !== "focus" || state.cameras.length < 2;
+
+    const sig = JSON.stringify(state.cameras.map((c) => [c.id, c.name]));
+    if (sig !== state.lastPickerSig) {
+      state.lastPickerSig = sig;
+      focusBar.replaceChildren(
+        ...state.cameras.map((cam) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn";
+          btn.dataset.camId = cam.id;
+          btn.textContent = cam.name;
+          btn.addEventListener("click", () => setLayout("focus", cam.id));
+          return btn;
+        })
+      );
     }
-
-    const sig =
-      `${state.focusedCameraId || ""}|` +
-      state.cameras.map((c) => `${c.id}:${c.index}:${c.name}`).join(",");
-    if (sig === state.lastFocusBarSig) return;
-    state.lastFocusBarSig = sig;
-
-    focusStrip.innerHTML = "";
-    state.cameras.forEach((cam) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "chip-btn";
-      if (cam.id === state.focusedCameraId) {
-        btn.classList.add("is-active");
-      }
-      btn.textContent = `${formatChannel(cam.index)} // ${cam.name.toUpperCase()}`;
-      btn.addEventListener("click", () => setLayout("focus", cam.id));
-      focusStrip.appendChild(btn);
+    focusBar.querySelectorAll("button").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.camId === state.focusedCameraId));
     });
   }
 
   btnLayoutGrid.addEventListener("click", () => setLayout("grid"));
   btnLayoutFocus.addEventListener("click", () => setLayout("focus"));
-  btnBackToGrid.addEventListener("click", () => setLayout("grid"));
 
   // ---------------- CAMERA WALL RENDERING ----------------
+  // The API field each switch saves, its options, and what the notice says once saved.
+  const SETTINGS = [
+    {
+      key: "record_mode",
+      label: "Record",
+      options: [["always", "Always"], ["motion", "Motion"], ["off", "Off"]],
+      read: (cam) =>
+        cam.recording?.mode ||
+        cam.record_mode ||
+        (cam.recording?.enabled ? "always" : "off"),
+      saved: {
+        always: "records all the time",
+        motion: "records when something moves",
+        off: "stopped recording",
+      },
+    },
+    {
+      key: "motion_sensitivity",
+      label: "Sensitivity",
+      options: [["off", "Off"], ["low", "Low"], ["medium", "Med"], ["high", "High"]],
+      read: (cam) => (cam.motion?.sensitivity || "medium").toLowerCase(),
+      saved: {
+        off: "no longer looks for motion",
+        low: "motion sensitivity is low",
+        medium: "motion sensitivity is medium",
+        high: "motion sensitivity is high",
+      },
+    },
+    {
+      key: "night_mode",
+      label: "Night vision",
+      options: [["auto", "Auto"], ["on", "On"], ["off", "Off"]],
+      read: (cam) => cam.night_vision?.mode || "auto",
+      saved: {
+        auto: "night vision is automatic",
+        on: "night vision is on",
+        off: "night vision is off",
+      },
+    },
+  ];
+
+  const settingQueues = new Map();
+
+  // The switch moves at once; polls leave it alone until the server has the new value.
+  // Each switch saves one press at a time, so the last press is also the last to be saved.
+  function saveSetting(camId, setting, value) {
+    const key = `${camId}:${setting.key}`;
+    const press = { value };
+    state.pendingSettings.set(key, press);
+    renderCameras();
+    const save = async () => {
+      try {
+        await apiJson(`/api/cameras/${encodeURIComponent(camId)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ [setting.key]: value }),
+          signal: AbortSignal.timeout(15000),
+        });
+        // Pressed again since: that one refreshes and reports.
+        if (state.pendingSettings.get(key) !== press) return;
+        const cam = state.cameras.find((c) => c.id === camId);
+        showToast(`${cam ? cam.name : camId}: ${setting.saved[value]}`);
+        await refreshCameras();
+      } catch (err) {
+        showToast(err.name === "TimeoutError" ? "EYEz didn't answer. Try again." : err.message);
+      } finally {
+        if (state.pendingSettings.get(key) === press) {
+          state.pendingSettings.delete(key);
+          renderCameras();
+        }
+      }
+    };
+    settingQueues.set(key, (settingQueues.get(key) || Promise.resolve()).then(save, save));
+  }
+
   function createCameraCard(cam) {
     const card = document.createElement("article");
-    card.className = "cam-card";
+    card.className = "cam slab";
     card.dataset.camId = cam.id;
 
     card.innerHTML = `
-      <div class="cam-header" data-focus-trigger="1" title="Click to focus camera">
-        <div class="cam-title-cluster">
-          <span class="cam-channel" data-field="channel"></span>
-          <h2 class="cam-name" data-field="name"></h2>
+      <div class="screen">
+        <img alt="" width="1280" height="720" decoding="async" />
+        <div class="screen-message" data-field="offline" hidden>
+          <strong>No signal</strong>
+          <span data-field="error"></span>
         </div>
-        <div class="cam-header-status">
-          <span class="hud-dot" data-field="dot"></span>
-          <span data-field="hud-status">INIT</span>
+        <div class="labels">
+          <span class="label" data-field="recording" hidden>
+            <span class="dot" aria-hidden="true"></span><span data-field="recording-text"></span>
+          </span>
+          <span class="label label-motion" data-field="motion" hidden>${icon("motion")}Motion</span>
+          <span class="label" data-field="night" hidden>${icon("night")}Night vision</span>
+          <span class="label label-video" data-field="video"></span>
         </div>
+        <div class="loop" data-field="loop" aria-hidden="true" hidden><span></span></div>
+        <button type="button" class="cam-open" data-action="focus"></button>
       </div>
-
-      <div class="cam-stage" data-focus-trigger="1">
-        <span class="reticle reticle-tl" aria-hidden="true"></span>
-        <span class="reticle reticle-tr" aria-hidden="true"></span>
-        <span class="reticle reticle-bl" aria-hidden="true"></span>
-        <span class="reticle reticle-br" aria-hidden="true"></span>
-
-        <img
-          class="cam-stream-img"
-          alt=""
-          width="1280"
-          height="720"
-          decoding="async"
-        />
-
-        <div class="cam-hud-top">
-          <div class="cam-hud-left">
-            <span class="hud-pill hud-rec" data-field="rec-pill" hidden>
-              <span class="rec-pulse" data-field="rec-pulse" aria-hidden="true"></span>
-              <span data-field="rec-timer">REC 00:00 / 05:00</span>
-            </span>
-            <span
-              class="hud-pill hud-motion"
-              data-field="motion-pill"
-              title="Motion Detected"
-              aria-label="Motion Detected"
-              hidden
-            >
-              <span class="motion-pulse" aria-hidden="true"></span>
-              <span>MOTION</span>
-            </span>
-            <span
-              class="hud-pill hud-nv"
-              data-field="nv-pill"
-              title="Night Vision Active"
-              aria-label="Night Vision Active"
-              hidden
-            >
-              <svg class="hud-nv-eye" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path
-                  d="M2 12C4.5 7.5 8 5.5 12 5.5C16 5.5 19.5 7.5 22 12C19.5 16.5 16 18.5 12 18.5C8 18.5 4.5 16.5 2 12Z"
-                  stroke="currentColor"
-                  stroke-width="1.9"
-                />
-                <circle cx="12" cy="12" r="3.2" fill="currentColor" />
-              </svg>
-              <span>NV</span>
-            </span>
+      <div class="cam-info">
+        <div class="title-row">
+          <div>
+            <h2 data-field="name"></h2>
+            <p class="muted"><span class="usb" data-field="usb"></span><span data-field="counts"></span></p>
           </div>
-          <span class="hud-pill" data-field="hud-metrics">--</span>
+          <div class="keys">
+            <button type="button" class="key" data-action="snapshot" aria-label="Take a snapshot" title="Take a snapshot">${icon("snapshot")}</button>
+            <button type="button" class="key" data-action="rename" aria-label="Rename" title="Rename">${icon("rename")}</button>
+            <button type="button" class="key" data-action="fullscreen" aria-label="Full screen" title="Full screen">${icon("full")}</button>
+          </div>
         </div>
-
-        <span class="focus-cue" aria-hidden="true">[ CLICK TO FOCUS ]</span>
-        <div class="cam-overlay-msg" data-field="overlay" hidden>ACQUIRING SIGNAL...</div>
-        <div class="cam-loop-progress" aria-hidden="true">
-          <div class="cam-loop-fill" data-field="loop-fill"></div>
-        </div>
-      </div>
-
-      <div class="cam-footer">
-        <span class="cam-sub" data-field="sub"></span>
-        <div class="cam-actions">
-          <button type="button" class="btn btn-sm" data-action="record" title="Cycle recording mode: 24/7 → Motion → Off">REC</button>
-          <button type="button" class="btn btn-sm" data-action="motion" title="Cycle motion sensitivity: Medium → High → Low → Off">MD:MED</button>
-          <button type="button" class="btn btn-sm" data-action="nightmode">NV:AUTO</button>
-          <button type="button" class="btn btn-sm" data-action="snapshot">SNAP</button>
-          <button type="button" class="btn btn-sm" data-action="rename">RENAME</button>
-          <button type="button" class="btn btn-sm" data-action="fullscreen">FULL</button>
+        <div class="settings">
+          ${SETTINGS.map(
+            (setting) => `
+              <div class="setting">
+                <span aria-hidden="true">${setting.label}</span>
+                <div class="choice" role="group" aria-label="${setting.label}">
+                  ${setting.options
+                    .map(
+                      ([value, text]) =>
+                        `<button type="button" data-setting="${setting.key}" data-value="${value}">${text}</button>`
+                    )
+                    .join("")}
+                </div>
+              </div>`
+          ).join("")}
         </div>
       </div>
     `;
 
-    const streamImg = card.querySelector("img.cam-stream-img");
+    const streamImg = card.querySelector("img");
     streamImg.addEventListener("load", () => {
       state.streamBackoffMs.delete(cam.id);
       clearStreamReconnect(cam.id);
@@ -462,89 +542,33 @@
       }
     });
 
-    // Clicking card header or viewport in Grid mode enters Focus mode
-    card.querySelectorAll('[data-focus-trigger="1"]').forEach((el) => {
-      el.addEventListener("click", () => {
-        if (state.layout === "grid") {
-          setLayout("focus", cam.id);
-        }
+    card.querySelector('[data-action="focus"]').addEventListener("click", () => {
+      setLayout("focus", cam.id);
+      // The button just pressed is gone in Focus: carry the keyboard to what replaced it.
+      btnLayoutFocus.focus({ preventScroll: true });
+    });
+
+    // The name opens it too, for the mouse; the picture is the button.
+    card.querySelector('[data-field="name"]').addEventListener("click", () => {
+      if (state.layout === "grid") setLayout("focus", cam.id);
+    });
+
+    card.querySelectorAll("[data-setting]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.getAttribute("aria-pressed") === "true") return;
+        const setting = SETTINGS.find((s) => s.key === btn.dataset.setting);
+        saveSetting(cam.id, setting, btn.dataset.value);
       });
     });
 
-    card.querySelector('[data-action="record"]').addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const current = state.cameras.find((c) => c.id === cam.id);
-      if (!current) return;
-      const order = ["always", "motion", "off"];
-      const currMode =
-        current.recording?.mode ||
-        current.record_mode ||
-        (current.recording?.enabled ? "always" : "off");
-      const nextMode = order[(order.indexOf(currMode) + 1) % order.length];
-      try {
-        await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ record_mode: nextMode }),
-        });
-        const labelMap = {
-          always: `24/7 continuous recording // ${current.name}`,
-          motion: `Motion-triggered recording armed // ${current.name}`,
-          off: `Recording stopped // ${current.name} loop archived`,
-        };
-        showToast(labelMap[nextMode]);
-        await fetchCameras();
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-
-    card.querySelector('[data-action="motion"]').addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const current = state.cameras.find((c) => c.id === cam.id);
-      if (!current) return;
-      const order = ["medium", "high", "low", "off"];
-      const currSens = current.motion?.sensitivity || "medium";
-      const nextSens = order[(order.indexOf(currSens) + 1) % order.length];
-      try {
-        await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ motion_sensitivity: nextSens }),
-        });
-        showToast(`Motion detector // ${current.name} → ${nextSens.toUpperCase()}`);
-        await fetchCameras();
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-
-    card.querySelector('[data-action="nightmode"]').addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const current = state.cameras.find((c) => c.id === cam.id);
-      if (!current) return;
-      const order = ["auto", "on", "off"];
-      const currMode = current.night_vision?.mode || "auto";
-      const nextMode = order[(order.indexOf(currMode) + 1) % order.length];
-      try {
-        await apiJson(`/api/cameras/${encodeURIComponent(cam.id)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ night_mode: nextMode }),
-        });
-        showToast(`Night vision // ${current.name} → ${nextMode.toUpperCase()}`);
-        await fetchCameras();
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-
-    card.querySelector('[data-action="snapshot"]').addEventListener("click", async (e) => {
-      e.stopPropagation();
+    card.querySelector('[data-action="snapshot"]').addEventListener("click", async () => {
       const current = state.cameras.find((c) => c.id === cam.id);
       try {
         const resp = await fetch(
           `/api/cameras/${encodeURIComponent(cam.id)}/snapshot?save=1&t=${Date.now()}`,
           { cache: "no-store" }
         );
-        if (!resp.ok) throw new Error("Snapshot not ready");
+        if (!resp.ok) throw new Error("The snapshot isn't ready yet. Try again.");
         const blob = await resp.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -555,14 +579,13 @@
         a.click();
         a.remove();
         URL.revokeObjectURL(url);
-        showToast(`Snapshot captured // ${current ? current.name : cam.id}`);
+        showToast(`Snapshot of ${current ? current.name : cam.id} saved`);
       } catch (err) {
-        showToast(err.message || "Failed to capture snapshot");
+        showToast(err.message || "Couldn't take a snapshot");
       }
     });
 
-    card.querySelector('[data-action="rename"]').addEventListener("click", (e) => {
-      e.stopPropagation();
+    card.querySelector('[data-action="rename"]').addEventListener("click", () => {
       const current = state.cameras.find((c) => c.id === cam.id);
       state.renamingCameraId = cam.id;
       inputCameraName.value = current ? current.name : cam.name;
@@ -570,9 +593,8 @@
       inputCameraName.select();
     });
 
-    card.querySelector('[data-action="fullscreen"]').addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const stage = card.querySelector(".cam-stage");
+    card.querySelector('[data-action="fullscreen"]').addEventListener("click", async () => {
+      const stage = card.querySelector(".screen");
       try {
         if (document.fullscreenElement) {
           await document.exitFullscreen();
@@ -588,160 +610,88 @@
   }
 
   function updateCameraCard(card, cam) {
-    const channelEl = card.querySelector('[data-field="channel"]');
-    const dot = card.querySelector('[data-field="dot"]');
-    const hudStatus = card.querySelector('[data-field="hud-status"]');
-    const recPill = card.querySelector('[data-field="rec-pill"]');
-    const recPulse = card.querySelector('[data-field="rec-pulse"]');
-    const recTimer = card.querySelector('[data-field="rec-timer"]');
-    const motionPill = card.querySelector('[data-field="motion-pill"]');
-    const nvPill = card.querySelector('[data-field="nv-pill"]');
-    const hudMetrics = card.querySelector('[data-field="hud-metrics"]');
-    const overlay = card.querySelector('[data-field="overlay"]');
-    const loopFill = card.querySelector('[data-field="loop-fill"]');
-    const nameEl = card.querySelector('[data-field="name"]');
-    const imgEl = card.querySelector("img.cam-stream-img");
-    const subEl = card.querySelector('[data-field="sub"]');
-
-    const btnRec = card.querySelector('[data-action="record"]');
-    const btnMotion = card.querySelector('[data-action="motion"]');
-    const btnNv = card.querySelector('[data-action="nightmode"]');
-
-    channelEl.textContent = formatChannel(cam.index);
-    nameEl.textContent = cam.name;
-    if (imgEl) imgEl.alt = `Live feed from ${cam.name}`;
-
-    const resText =
-      cam.resolution?.width && cam.resolution?.height
-        ? `${cam.resolution.width}×${cam.resolution.height}`
-        : "--";
-    const fpsText = `${Number(cam.fps || 0).toFixed(1)} FPS`;
-    hudMetrics.textContent = `${resText} // ${fpsText}`;
-    subEl.textContent = `USB:${cam.index} · ${cam.active_viewers} VIEWER${
-      cam.active_viewers === 1 ? "" : "S"
-    } · ${cam.recording.segments_completed} SAVED`;
-
-    const prevOnline = state.cameraOnlineState.get(cam.id);
+    const field = (name) => card.querySelector(`[data-field="${name}"]`);
+    const img = card.querySelector("img");
     const isOnline = Boolean(cam.online);
+
+    setText(field("name"), cam.name);
+    setText(field("usb"), `USB ${cam.index}, `);
+    setText(
+      field("counts"),
+      `${cam.active_viewers} watching, ${plural(cam.recording.segments_completed, "clip")}`
+    );
+    img.alt = `Live picture from ${cam.name}`;
+    card.querySelector('[data-action="focus"]').setAttribute("aria-label", `Show only ${cam.name}`);
+
+    const { width, height } = cam.resolution || {};
+    const fps = `${Math.round(Number(cam.fps || 0))} fps`;
+    field("video").hidden = !isOnline;
+    setText(field("video"), width && height ? `${width}×${height}, ${fps}` : fps);
+
+    const wasOnline = state.cameraOnlineState.get(cam.id);
     state.cameraOnlineState.set(cam.id, isOnline);
-
-    dot.classList.toggle("is-online", isOnline);
-    dot.classList.toggle("is-offline", !isOnline);
-    hudStatus.textContent = isOnline ? "ONLINE" : "OFFLINE";
-
+    field("offline").hidden = isOnline;
     if (!isOnline) {
-      overlay.textContent = (cam.error || "WAITING FOR SIGNAL...").toUpperCase();
-      overlay.hidden = false;
+      setText(field("error"), cam.error || "Trying to reconnect");
+    } else if (wasOnline === false && shouldCameraStream(cam.id)) {
+      state.streamBackoffMs.delete(cam.id);
+      startStreamImg(img, cam.id, { forceReload: true });
+    }
+
+    const mode = SETTINGS[0].read(cam);
+    const isRecording = Boolean(cam.recording?.active);
+    const isWaiting = !isRecording && Boolean(cam.recording?.standby) && isOnline;
+    const length = Math.max(1, cam.recording?.segment_duration_seconds || 300);
+    const elapsed = Math.min(length, cam.recording?.segment_elapsed_seconds || 0);
+    const label = field("recording");
+    label.hidden = !isRecording && !isWaiting;
+    label.classList.toggle("is-recording", isRecording);
+    if (isRecording) {
+      const total = mode === "motion" ? "" : ` / ${formatDuration(length)}`;
+      setText(field("recording-text"), `Recording ${formatDuration(elapsed)}${total}`);
     } else {
-      overlay.hidden = true;
-      if (prevOnline === false && imgEl && shouldCameraStream(cam.id)) {
-        state.streamBackoffMs.delete(cam.id);
-        startStreamImg(imgEl, cam.id, { forceReload: true });
-      }
+      setText(field("recording-text"), "Waiting for motion");
     }
+    field("loop").hidden = !isRecording;
+    field("loop").style.setProperty("--loop-pct", `${((elapsed / length) * 100).toFixed(1)}%`);
 
-    const recMode =
-      cam.recording?.mode ||
-      cam.record_mode ||
-      (cam.recording?.enabled ? "always" : "off");
-    const recActive = Boolean(cam.recording?.active);
-    const recStandby = Boolean(cam.recording?.standby) && isOnline;
+    field("motion").hidden = !(cam.motion?.active && isOnline);
+    field("night").hidden = !(cam.night_vision?.active && isOnline);
 
-    const segDur = Math.max(1, cam.recording?.segment_duration_seconds || 300);
-    const segElapsed = Math.min(segDur, cam.recording?.segment_elapsed_seconds || 0);
-    if (recActive) {
-      recPill.hidden = false;
-      recPill.classList.add("hud-rec");
-      recPill.classList.remove("hud-armed");
-      if (recPulse) recPulse.hidden = false;
-      recTimer.textContent =
-        recMode === "motion"
-          ? `REC ${formatDuration(segElapsed)} · MOT`
-          : `REC ${formatDuration(segElapsed)} / ${formatDuration(segDur)}`;
-    } else if (recStandby) {
-      recPill.hidden = false;
-      recPill.classList.remove("hud-rec");
-      recPill.classList.add("hud-armed");
-      if (recPulse) recPulse.hidden = true;
-      recTimer.textContent = "◎ ARMED · MOT";
-    } else {
-      recPill.hidden = true;
-    }
-
-    const pct = recActive ? Math.min(100, (segElapsed / segDur) * 100) : 0;
-    loopFill.style.setProperty("--loop-pct", `${pct.toFixed(1)}%`);
-
-    if (recMode === "always") {
-      btnRec.textContent = "● REC:24/7";
-      btnRec.classList.add("btn-rec-active");
-      btnRec.classList.remove("btn-rec-motion");
-    } else if (recMode === "motion") {
-      btnRec.textContent = recActive ? "● REC:MOT" : "◎ REC:MOT";
-      btnRec.classList.toggle("btn-rec-active", recActive);
-      btnRec.classList.toggle("btn-rec-motion", !recActive);
-    } else {
-      btnRec.textContent = "REC:OFF";
-      btnRec.classList.remove("btn-rec-active", "btn-rec-motion");
-    }
-
-    const motionActive = Boolean(cam.motion?.active) && isOnline;
-    const motionSens = (cam.motion?.sensitivity || "medium").toLowerCase();
-    const sensShort = {
-      high: "HI",
-      medium: "MED",
-      low: "LOW",
-      off: "OFF",
-    }[motionSens] || "MED";
-    if (motionPill) {
-      motionPill.hidden = !motionActive;
-    }
-    if (btnMotion) {
-      btnMotion.textContent = `MD:${sensShort}`;
-      btnMotion.classList.toggle("btn-motion-active", motionActive);
-    }
-
-    const nvMode = (cam.night_vision?.mode || "auto").toUpperCase();
-    const nvActive = Boolean(cam.night_vision?.active) && Boolean(cam.online);
-    nvPill.hidden = !nvActive;
-    btnNv.textContent = `NV:${nvMode}`;
-    btnNv.classList.toggle("btn-nv-active", nvActive);
+    SETTINGS.forEach((setting) => {
+      const value =
+        state.pendingSettings.get(`${cam.id}:${setting.key}`)?.value ?? setting.read(cam);
+      card.querySelectorAll(`[data-setting="${setting.key}"]`).forEach((btn) => {
+        btn.setAttribute("aria-pressed", String(btn.dataset.value === value));
+      });
+    });
   }
 
-  function ensureExpansionSlot() {
-    let slot = cameraWall.querySelector(".cam-slot-card");
-    const shouldShow = state.cameras.length === 1;
-    if (!shouldShow) {
-      if (slot) slot.remove();
+  function syncAddCamera() {
+    let slot = cameraWall.querySelector(".add-camera");
+    if (state.cameras.length !== 1) {
+      slot?.remove();
       return;
     }
     if (!slot) {
       slot = document.createElement("button");
       slot.type = "button";
-      slot.className = "cam-slot-card";
+      slot.className = "add-camera";
       slot.innerHTML = `
-        <span class="cam-slot-code">[ CH-02 // STANDBY SLOT ]</span>
-        <span class="cam-slot-title">+ ADD USB CAMERA NODE</span>
-        <span class="cam-slot-desc">Plug in another USB webcam and click here to scan and expand your EYEz grid matrix.</span>
+        ${icon("plus")}
+        <strong>Add a camera</strong>
+        <span>Plug in another USB webcam, then press here.</span>
       `;
       slot.addEventListener("click", () => scanUsbCameras());
-      cameraWall.appendChild(slot);
-    } else {
-      // Keep expansion slot last in grid
-      cameraWall.appendChild(slot);
     }
+    if (cameraWall.lastElementChild !== slot) cameraWall.appendChild(slot);
   }
 
   function renderCameras() {
     const cams = state.cameras;
-    badgeCameras.textContent = String(cams.length);
-    cameraWall.dataset.count = String(cams.length);
-    camerasEmpty.hidden = cams.length > 0;
+    setText(badgeCameras, String(cams.length));
 
-    if (!state.focusedCameraId && cams.length > 0) {
-      state.focusedCameraId = cams[0].id;
-    }
-
-    cameraWall.querySelectorAll(".cam-card").forEach((card) => {
+    cameraWall.querySelectorAll(".cam").forEach((card) => {
       const id = card.dataset.camId;
       if (!cams.some((c) => c.id === id)) {
         clearStreamReconnect(id);
@@ -752,9 +702,7 @@
     });
 
     cams.forEach((cam) => {
-      let card = cameraWall.querySelector(
-        `.cam-card[data-cam-id="${CSS.escape(cam.id)}"]`
-      );
+      let card = cameraWall.querySelector(`.cam[data-cam-id="${CSS.escape(cam.id)}"]`);
       if (!card) {
         card = createCameraCard(cam);
         cameraWall.appendChild(card);
@@ -762,18 +710,30 @@
       updateCameraCard(card, cam);
     });
 
-    ensureExpansionSlot();
-    updateFocusClasses();
+    syncAddCamera();
+    syncLayout();
     syncStreamSources();
-    updateCameraToolbarCopy();
 
-    const onlineCount = cams.filter((c) => c.online).length;
-    const recCount = cams.filter((c) => c.recording?.active).length;
-    const armedCount = cams.filter((c) => c.recording?.standby && c.online).length;
-    const armedSuffix = armedCount > 0 ? ` · ${armedCount} ARMED` : "";
-    systemSummary.textContent = cams.length
-      ? `NODES: ${onlineCount}/${cams.length} ONLINE // REC: ${recCount} ACTIVE${armedSuffix}`
-      : "NODES: 00 // NO USB CAMERAS DETECTED";
+    const online = cams.filter((c) => c.online).length;
+    const recording = cams.filter((c) => c.recording?.active).length;
+    const waiting = cams.filter((c) => c.recording?.standby && c.online).length;
+    setText(
+      systemSummary,
+      cams.length
+        ? `${online} of ${cams.length} online. ${recording} recording${
+            waiting ? `, ${waiting} waiting for motion` : ""
+          }.`
+        : "No cameras yet. Plug in a USB webcam, then press Find cameras."
+    );
+
+    if (state.settings) {
+      const minutes = Math.round((state.settings.segment_duration_seconds || 300) / 60);
+      const folder = state.settings.data_dir;
+      setText(
+        storageNote,
+        `Clips of ${plural(minutes, "minute")}${folder ? `, kept in ${folder}` : ""}`
+      );
+    }
 
     populateCameraFilterOptions();
   }
@@ -797,11 +757,11 @@
     state.lastCameraFilterSig = sig;
 
     const previous = filterCamera.value;
-    filterCamera.innerHTML = `<option value="">ALL CAMERAS</option>`;
+    filterCamera.innerHTML = `<option value="">All cameras</option>`;
     known.forEach((name, id) => {
       const opt = document.createElement("option");
       opt.value = id;
-      opt.textContent = name.toUpperCase();
+      opt.textContent = name;
       filterCamera.appendChild(opt);
     });
     if (known.has(previous)) {
@@ -809,31 +769,35 @@
     }
   }
 
-  // ---------------- STORAGE HUD ----------------
-  function renderStorageHud() {
+  // ---------------- STORAGE ----------------
+  function renderStorage() {
     const st = state.storage;
     if (!st) return;
 
-    badgeRecordings.textContent = String(st.recordings_count || 0);
-    const usedBytes = st.recordings_bytes || 0;
+    const count = st.recordings_count || 0;
+    const used = st.recordings_bytes || 0;
+    const free = st.disk_free_bytes || 0;
     const capGb = Number(st.max_storage_gb || 0);
+    // Without a limit the disk is the limit.
+    const limit = capGb > 0 ? capGb * 1024 ** 3 : used + free;
+    const pct = `${Math.min(100, (used / (limit || 1)) * 100).toFixed(1)}%`;
+    const usage = capGb > 0 ? `${formatGb(used)} of ${capGb} GB` : formatBytes(used);
 
-    if (capGb > 0) {
-      storagePillMeta.textContent = `${formatBytes(usedBytes)} / ${capGb} GB`;
-      const pct = Math.min(100, (usedBytes / (capGb * 1024 ** 3)) * 100);
-      storageBarFill.style.setProperty("--usage-pct", `${pct.toFixed(1)}%`);
-    } else {
-      storagePillMeta.textContent = `${formatBytes(usedBytes)} // UNLIMITED`;
-      storageBarFill.style.setProperty("--usage-pct", "18%");
-    }
+    setText(badgeRecordings, String(count));
+    setText(storagePillMeta, usage);
+    storagePillBtn.setAttribute("aria-label", `Storage settings, ${usage} used`);
+    storageBarFill.style.setProperty("--usage-pct", pct);
+    modalGauge.style.setProperty("--usage-pct", pct);
 
-    modalStoragePath.textContent = st.data_dir || "C:\\SurveillanceData";
-    modalRecUsed.textContent = formatBytes(usedBytes);
-    modalRecCount.textContent = `${st.recordings_count} (${st.locked_count} ★)`;
-    modalDiskFree.textContent = formatBytes(st.disk_free_bytes);
+    setText(modalStoragePath, st.data_dir || "");
+    setText(modalRecUsed, formatBytes(used));
+    setText(modalRecCap, capGb > 0 ? `Used of ${capGb} GB` : "Used, no limit");
+    setText(modalRecCount, String(count));
+    setText(modalRecKept, st.locked_count ? `Clips, ${st.locked_count} kept` : "Clips");
+    setText(modalDiskFree, formatBytes(free));
   }
 
-  // ---------------- RECORDINGS ARCHIVE ----------------
+  // ---------------- RECORDINGS ----------------
   let playerBuffering = false;
 
   function syncPlayerOverlay() {
@@ -947,9 +911,7 @@
     state.selectedClipId = clip ? clip.id : null;
     playerBuffering = false;
 
-    clipList.querySelectorAll(".clip-item").forEach((btn) => {
-      btn.classList.toggle("is-selected", btn.dataset.clipId === state.selectedClipId);
-    });
+    clipList.querySelectorAll(".clip").forEach(markSelected);
 
     if (!clip) {
       recordingPlayer.pause();
@@ -980,73 +942,50 @@
 
     updatePlayerHeader(clip);
 
-    if (scrollToPlayer && theaterCard) {
-      const rect = theaterCard.getBoundingClientRect();
+    if (scrollToPlayer) {
+      const rect = player.getBoundingClientRect();
       if (rect.top < 0 || rect.bottom > window.innerHeight) {
         const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
           ? "auto"
           : "smooth";
-        theaterCard.scrollIntoView({ behavior, block: "start" });
+        player.scrollIntoView({ behavior, block: "start" });
       }
     }
   }
 
-  function updatePlayerHeader(clip) {
-    playerClipTitle.textContent = `${clip.camera_name} // ${formatClipDateTime(
-      clip.started_at
-    )}`;
-    const res = clip.width && clip.height ? `${clip.width}×${clip.height}` : "--";
-    playerClipMeta.textContent = `DUR ${formatDuration(
-      clip.duration_seconds
-    )} // ${formatBytes(clip.size_bytes)} // ${res} // ${clip.filename}`;
+  function markSelected(row) {
+    const selected = row.dataset.clipId === state.selectedClipId;
+    row.classList.toggle("is-selected", selected);
+    row.querySelector(".clip-open").setAttribute("aria-current", String(selected));
+  }
 
-    playerLockedBadge.hidden = !clip.locked;
-    if (playerMotionBadge) {
-      const hasMotion = Boolean(clip.has_motion);
-      const count = Number(clip.motion_count || (clip.motion_events || []).length || 0);
-      playerMotionBadge.hidden = !hasMotion;
-      playerMotionBadge.textContent = count > 1 ? `⚡ MOTION ×${count}` : "⚡ MOTION";
-    }
-    if (playerMotionEvents) {
-      const events = Array.isArray(clip.motion_events) ? clip.motion_events : [];
-      playerMotionEvents.innerHTML = "";
-      if (events.length > 0) {
-        playerMotionEvents.hidden = false;
-        const label = document.createElement("span");
-        label.className = "motion-events-label";
-        label.textContent = "JUMP TO MOTION:";
-        playerMotionEvents.appendChild(label);
-        events.slice(0, 12).forEach((ev) => {
-          const startSec = Math.max(0, Number(ev.start_sec || 0));
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "motion-event-chip";
-          btn.textContent = `⚡ ${formatDuration(startSec)}`;
-          btn.title = `Jump to ${formatDuration(startSec)} (peak ${Number(
-            ev.peak_pct || 0
-          ).toFixed(1)}%)`;
-          btn.addEventListener("click", () => {
-            const target = Math.max(0, startSec - 1.0);
-            recordingPlayer.currentTime = target;
-            recordingPlayer.play().catch(() => {});
-          });
-          playerMotionEvents.appendChild(btn);
-        });
-      } else {
-        playerMotionEvents.hidden = true;
-      }
-    }
-    btnToggleStar.textContent = clip.locked ? "★ LOCKED" : "☆ STAR";
-    btnToggleStar.classList.toggle("btn-star-active", Boolean(clip.locked));
+  function updatePlayerHeader(clip) {
+    playerClipTitle.textContent = clip.camera_name;
+    playerClipTime.textContent = formatClipDateTime(clip.started_at);
+    playerClipMeta.textContent = [
+      `${formatDuration(clip.duration_seconds)} long`,
+      formatBytes(clip.size_bytes),
+      clip.width && clip.height ? `${clip.width}×${clip.height}` : null,
+      clip.filename,
+    ]
+      .filter(Boolean)
+      .join(", ");
+
+    renderMotion(clip);
+
+    starLabel.textContent = clip.locked ? "Kept" : "Keep";
     btnToggleStar.setAttribute("aria-pressed", String(Boolean(clip.locked)));
+    btnToggleStar.title = clip.locked
+      ? "Never deleted. Press to stop keeping it."
+      : "Never delete this clip";
 
     btnDownloadClip.href = clip.download_url;
     btnDownloadClip.download = `EYEz_${clip.camera_id}_${clip.date}_${clip.filename}`;
 
     btnDeleteClip.disabled = Boolean(clip.locked);
     btnDeleteClip.title = clip.locked
-      ? "Unstar clip before deleting"
-      : "Delete this recording";
+      ? "Stop keeping it before deleting"
+      : "Delete this clip";
 
     const idx = state.recordings.findIndex((r) => r.id === clip.id);
     if (idx >= 0) {
@@ -1059,6 +998,47 @@
     }
   }
 
+  // Where in the clip something moved: a strip to look at, and buttons that jump there.
+  function renderMotion(clip) {
+    const events = Array.isArray(clip.motion_events) ? clip.motion_events : [];
+    playerMotion.hidden = events.length === 0 && !clip.has_motion;
+    playerMotionTrack.hidden = events.length === 0;
+    playerMotionTrack.replaceChildren();
+
+    const label = document.createElement("strong");
+    label.textContent = events.length ? "Motion at" : "Motion in this clip";
+    playerMotionEvents.replaceChildren(label);
+
+    const duration = Math.max(1, Number(clip.duration_seconds || 0));
+    events.forEach((ev) => {
+      const start = Math.max(0, Number(ev.start_sec || 0));
+      const end = Math.max(start, Number(ev.end_sec || 0));
+      const mark = document.createElement("span");
+      mark.style.setProperty("--from", `${Math.min(100, (start / duration) * 100)}%`);
+      mark.style.setProperty("--for", `${Math.min(100, ((end - start) / duration) * 100)}%`);
+      playerMotionTrack.appendChild(mark);
+    });
+
+    events.slice(0, 12).forEach((ev) => {
+      const start = Math.max(0, Number(ev.start_sec || 0));
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn";
+      btn.textContent = formatDuration(start);
+      btn.title = `Play from ${formatDuration(start)} (${Number(ev.peak_pct || 0).toFixed(1)}% of the picture moved)`;
+      btn.addEventListener("click", () => {
+        recordingPlayer.currentTime = Math.max(0, start - 1);
+        recordingPlayer.play().catch(() => {});
+      });
+      playerMotionEvents.appendChild(btn);
+    });
+    if (events.length > 12) {
+      const more = document.createElement("span");
+      more.textContent = `and ${events.length - 12} more`;
+      playerMotionEvents.appendChild(more);
+    }
+  }
+
   function getDeletableClips() {
     return state.recordings.filter((r) => !r.locked);
   }
@@ -1067,7 +1047,7 @@
     const deletable = getDeletableClips();
     const deletableIds = new Set(deletable.map((r) => r.id));
 
-    // Prune any checked IDs that are no longer visible or became locked
+    // Prune any checked IDs that are no longer visible or are kept now
     for (const id of Array.from(state.checkedClipIds)) {
       if (!deletableIds.has(id)) {
         state.checkedClipIds.delete(id);
@@ -1077,13 +1057,8 @@
     const checkedCount = state.checkedClipIds.size;
     const totalDeletable = deletable.length;
 
-    clipSelectedLabel.textContent = `${checkedCount} SELECTED`;
-    clipSelectedLabel.classList.toggle("has-selection", checkedCount > 0);
+    clipSelectedLabel.textContent = checkedCount ? `${checkedCount} selected` : "Select all";
     btnDeleteSelected.disabled = checkedCount === 0;
-    btnDeleteSelected.title =
-      checkedCount > 0
-        ? `Delete ${checkedCount} selected recording(s)`
-        : "Select unlocked recordings to delete";
 
     checkboxSelectAll.disabled = totalDeletable === 0;
     checkboxSelectAll.checked =
@@ -1091,11 +1066,10 @@
     checkboxSelectAll.indeterminate =
       checkedCount > 0 && checkedCount < totalDeletable;
 
-    clipList.querySelectorAll(".clip-row").forEach((row) => {
+    clipList.querySelectorAll(".clip").forEach((row) => {
       const id = row.dataset.clipId;
       const isChecked = state.checkedClipIds.has(id);
-      row.classList.toggle("is-checked", isChecked);
-      const cb = row.querySelector("input.clip-check");
+      const cb = row.querySelector("input");
       if (cb) cb.checked = isChecked;
     });
   }
@@ -1104,32 +1078,31 @@
     const recs = state.recordings;
     const { page, pageSize, totalCount, totalPages, totalBytes, hasPrev, hasNext } =
       state.pagination;
+    const { cameraId, date, starredOnly, motionOnly } = state.filters;
+    const filtered = Boolean(cameraId || date || starredOnly || motionOnly);
 
-    if (totalCount === 0 || recs.length === 0) {
-      clipCountLabel.textContent = "0 CLIPS";
-    } else if (totalPages > 1) {
-      const startNum = (page - 1) * pageSize + 1;
-      const endNum = startNum + recs.length - 1;
-      clipCountLabel.textContent = `${startNum}–${endNum} OF ${totalCount} CLIPS`;
-    } else {
-      clipCountLabel.textContent = `${totalCount} CLIP${totalCount === 1 ? "" : "S"}`;
-    }
-    clipStorageLabel.textContent = formatBytes(totalBytes);
+    const kind = filtered ? "matching clip" : "clip";
+    clipCountLabel.textContent = totalCount
+      ? `${plural(totalCount, kind)}, ${formatBytes(totalBytes)}`
+      : `No ${kind}s${filtered ? "" : " yet"}`;
     recordingsEmpty.hidden = totalCount > 0;
+    recordingsEmpty.textContent = filtered
+      ? "No clips match. Change the camera, date, Motion or Kept."
+      : "Clips show up here when they finish recording.";
 
     clipPagination.hidden = totalPages <= 1;
-    clipPageLabel.textContent = `PAGE ${String(page).padStart(2, "0")} / ${String(
-      totalPages
-    ).padStart(2, "0")}`;
+    const first = (page - 1) * pageSize + 1;
+    clipPageLabel.textContent = `${first} to ${first + recs.length - 1} of ${totalCount}`;
     btnPagePrev.disabled = !hasPrev;
     btnPageNext.disabled = !hasNext;
 
     const currentDate = filterDate.value;
-    filterDate.innerHTML = `<option value="">ALL DATES</option>`;
+    filterDate.innerHTML = `<option value="">All dates</option>`;
     state.dates.forEach((d) => {
       const opt = document.createElement("option");
       opt.value = d;
-      opt.textContent = d;
+      const day = new Date(`${d}T00:00:00`);
+      opt.textContent = Number.isNaN(day.getTime()) ? d : formatDate(day);
       filterDate.appendChild(opt);
     });
     if (state.dates.includes(currentDate)) {
@@ -1140,31 +1113,45 @@
 
     clipList.innerHTML = "";
     recs.forEach((clip, index) => {
+      const when = formatClipDateTime(clip.started_at, { seconds: false });
       const li = document.createElement("li");
-      li.className = "clip-row";
+      li.className = "clip";
       li.dataset.clipId = clip.id;
+      li.innerHTML = `
+        <label class="clip-check"><input type="checkbox" /></label>
+        <button type="button" class="clip-open">
+          <span class="screen">
+            ${clip.thumbnail_url ? `<img src="${clip.thumbnail_url}" alt="" width="480" height="270" loading="lazy" />` : ""}
+            <span class="clip-length">${formatDuration(clip.duration_seconds)}</span>
+          </span>
+          <span class="clip-text">
+            <span class="clip-name"></span>
+            <span class="muted clip-when"></span>
+            <span class="muted">${formatBytes(clip.size_bytes)}</span>
+          </span>
+          <span class="clip-marks">
+            ${clip.has_motion ? `${icon("motion")}<span class="visually-hidden">Motion</span>` : ""}
+            ${clip.locked ? `${icon("star", "icon-kept")}<span class="visually-hidden">Kept</span>` : ""}
+          </span>
+        </button>
+      `;
+      li.querySelector(".clip-name").textContent = clip.camera_name;
+      li.querySelector(".clip-when").textContent = when;
 
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.className = "clip-check";
+      const cb = li.querySelector("input");
       cb.disabled = Boolean(clip.locked);
-      cb.checked = !clip.locked && state.checkedClipIds.has(clip.id);
       cb.setAttribute(
         "aria-label",
-        clip.locked
-          ? `${clip.camera_name} ${clip.filename} (locked)`
-          : `Select ${clip.camera_name} ${clip.filename}`
+        `${clip.locked ? "Kept, can't be selected" : "Select"}: ${clip.camera_name}, ${when}`
       );
       if (clip.locked) {
-        cb.title = "Locked clip — unstar to select for deletion";
+        cb.parentElement.title = "Kept clips can't be deleted";
       }
 
       cb.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (clip.locked) return;
         const targetChecked = cb.checked;
 
-        // Shift+Click range selection across visible unlocked clips
+        // Shift+Click range selection across the clips on this page that can be deleted
         if (e.shiftKey && state.lastCheckedIndex !== null) {
           const start = Math.min(state.lastCheckedIndex, index);
           const end = Math.max(state.lastCheckedIndex, index);
@@ -1188,44 +1175,10 @@
         syncBulkSelectionUi();
       });
 
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "clip-item";
-      btn.dataset.clipId = clip.id;
-      if (clip.id === state.selectedClipId) {
-        btn.classList.add("is-selected");
-      }
-
-      const thumbMarkup = clip.thumbnail_url
-        ? `<img src="${clip.thumbnail_url}" alt="" width="100" height="56" loading="lazy" />`
-        : "";
-      const starTag = clip.locked
-        ? `<span class="clip-star-tag" aria-label="Locked">★</span>`
-        : "";
-      const motionTag = clip.has_motion
-        ? `<span class="clip-motion-tag" aria-label="Motion detected">MOT</span>`
-        : "";
-
-      btn.innerHTML = `
-        <span class="clip-thumb-wrap">
-          ${thumbMarkup}
-          ${starTag}
-          ${motionTag}
-          <span class="clip-duration-tag">${formatDuration(clip.duration_seconds)}</span>
-        </span>
-        <span class="clip-item-info">
-          <span class="clip-item-cam"></span>
-          <span class="clip-item-time">${clip.date} · ${formatClipTime(clip.started_at)}</span>
-          <span class="clip-item-size">${formatBytes(clip.size_bytes)}</span>
-        </span>
-      `;
-      btn.querySelector(".clip-item-cam").textContent = clip.camera_name;
-      btn.addEventListener("click", () =>
+      li.querySelector(".clip-open").addEventListener("click", () =>
         selectClip(clip.id, { scrollToPlayer: true })
       );
-
-      li.appendChild(cb);
-      li.appendChild(btn);
+      markSelected(li);
       clipList.appendChild(li);
     });
 
@@ -1251,7 +1204,7 @@
       recordingPlayer.defaultPlaybackRate = speed;
       recordingPlayer.playbackRate = speed;
       speedButtons.forEach((b) =>
-        b.classList.toggle("is-active", Number(b.dataset.speed) === speed)
+        b.setAttribute("aria-pressed", String(Number(b.dataset.speed) === speed))
       );
     });
   });
@@ -1274,13 +1227,9 @@
         selectClip(state.recordings[state.recordings.length - 1]);
       }
       if (scrollList) {
-        clipList.scrollTop = 0;
-        if (
-          clipLibrary &&
-          getComputedStyle(clipList).overflowY === "visible" &&
-          clipLibrary.getBoundingClientRect().top < 0
-        ) {
-          clipLibrary.scrollIntoView({ behavior: "smooth", block: "start" });
+        const header = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
+        if (library.getBoundingClientRect().top < (header || 0)) {
+          library.scrollIntoView({ block: "start" });
         }
       }
     } finally {
@@ -1344,11 +1293,11 @@
       if (idx >= 0) state.recordings[idx] = updated;
       showToast(
         updated.locked
-          ? "Clip locked // protected from purge"
-          : "Clip lock removed"
+          ? "Kept. This clip is never deleted."
+          : "No longer kept"
       );
       await fetchRecordings();
-      fetchCameras();
+      refreshCameras();
     } catch (err) {
       showToast(err.message);
     }
@@ -1357,17 +1306,23 @@
   btnDeleteClip.addEventListener("click", async () => {
     const clip = state.selectedClip;
     if (!clip || clip.locked) return;
-    if (!window.confirm(`Delete recording ${clip.filename} from ${clip.camera_name}?`)) {
+    const when = formatClipDateTime(clip.started_at);
+    if (
+      !(await confirmDelete(
+        "Delete this clip?",
+        `${clip.camera_name}, ${when}. This can't be undone.`
+      ))
+    ) {
       return;
     }
     try {
       await apiJson(`/api/recordings/item/${encodeURI(clip.id)}`, {
         method: "DELETE",
       });
-      selectClip(null);
-      showToast("Recording purged");
+      if (state.selectedClipId === clip.id) selectClip(null);
+      showToast("Clip deleted");
       await fetchRecordings();
-      await fetchCameras();
+      await refreshCameras();
     } catch (err) {
       showToast(err.message);
     }
@@ -1385,23 +1340,19 @@
 
   btnFilterStarred.addEventListener("click", () => {
     state.filters.starredOnly = !state.filters.starredOnly;
-    btnFilterStarred.classList.toggle("is-active", state.filters.starredOnly);
     btnFilterStarred.setAttribute("aria-pressed", String(state.filters.starredOnly));
     fetchRecordings({ page: 1, clearCheckedOnSuccess: true });
   });
 
-  if (btnFilterMotion) {
-    btnFilterMotion.addEventListener("click", () => {
-      state.filters.motionOnly = !state.filters.motionOnly;
-      btnFilterMotion.classList.toggle("is-active", state.filters.motionOnly);
-      btnFilterMotion.setAttribute("aria-pressed", String(state.filters.motionOnly));
-      fetchRecordings({ page: 1, clearCheckedOnSuccess: true });
-    });
-  }
+  btnFilterMotion.addEventListener("click", () => {
+    state.filters.motionOnly = !state.filters.motionOnly;
+    btnFilterMotion.setAttribute("aria-pressed", String(state.filters.motionOnly));
+    fetchRecordings({ page: 1, clearCheckedOnSuccess: true });
+  });
 
-  btnRefreshRecordings.addEventListener("click", () => {
-    fetchRecordings({ forceRefresh: true });
-    showToast("Archive refreshed");
+  btnRefreshRecordings.addEventListener("click", async () => {
+    const res = await fetchRecordings({ forceRefresh: true });
+    if (res.ok) showToast("List refreshed");
   });
 
   checkboxSelectAll.addEventListener("change", () => {
@@ -1419,9 +1370,10 @@
     const ids = Array.from(state.checkedClipIds);
     if (ids.length === 0) return;
     if (
-      !window.confirm(
-        `Delete ${ids.length} selected recording${ids.length === 1 ? "" : "s"}?`
-      )
+      !(await confirmDelete(
+        `Delete ${plural(ids.length, "clip")}?`,
+        "This can't be undone."
+      ))
     ) {
       return;
     }
@@ -1442,13 +1394,13 @@
       const skipped = (data.skipped_locked || []).length;
       showToast(
         skipped > 0
-          ? `Purged ${count} clip(s) // ${skipped} locked skipped`
-          : `Purged ${count} recording${count === 1 ? "" : "s"}`
+          ? `${plural(count, "clip")} deleted, ${skipped} kept`
+          : `${plural(count, "clip")} deleted`
       );
       await fetchRecordings();
-      await fetchCameras();
+      await refreshCameras();
     } catch (err) {
-      showToast(err.message || "Bulk delete failed");
+      showToast(err.message || "Couldn't delete the clips");
       syncBulkSelectionUi();
     }
   });
@@ -1463,7 +1415,7 @@
       );
       inputAutoRecord.checked = Boolean(state.settings.auto_record_new_cameras);
     }
-    renderStorageHud();
+    renderStorage();
     dialogStorage.showModal();
   });
 
@@ -1485,13 +1437,13 @@
       });
       state.settings = data.settings;
       state.storage = data.storage;
-      renderStorageHud();
+      renderStorage();
       renderCameras();
       if (state.activeTab === "recordings") {
         fetchRecordings();
       }
       dialogStorage.close();
-      showToast("Vault retention policy updated");
+      showToast("Storage settings saved");
     } catch (err) {
       showToast(err.message);
     }
@@ -1501,15 +1453,15 @@
     try {
       const data = await apiJson("/api/storage/cleanup", { method: "POST" });
       state.storage = data.storage;
-      renderStorageHud();
+      renderStorage();
       if (state.activeTab === "recordings") {
         fetchRecordings();
       }
       const n = data.cleanup?.deleted_count || 0;
       showToast(
         n > 0
-          ? `Purged ${n} clip(s) // ${formatBytes(data.cleanup.reclaimed_bytes)} freed`
-          : "Vault within retention limits"
+          ? `${plural(n, "clip")} deleted, ${formatBytes(data.cleanup.reclaimed_bytes)} freed`
+          : "Nothing to delete: every clip is within the limits"
       );
     } catch (err) {
       showToast(err.message);
@@ -1530,8 +1482,8 @@
         body: JSON.stringify({ name: newName }),
       });
       dialogRename.close();
-      showToast(`Node renamed // ${newName}`);
-      await fetchCameras();
+      showToast(`Renamed to ${newName}`);
+      await refreshCameras();
     } catch (err) {
       showToast(err.message);
     }
@@ -1543,7 +1495,7 @@
       const data = await apiJson("/api/cameras/scan", { method: "POST" });
       state.cameras = data.cameras || [];
       renderCameras();
-      showToast(`USB scan complete // ${state.cameras.length} node(s) active`);
+      showToast(`Found ${plural(state.cameras.length, "camera")}`);
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -1554,21 +1506,35 @@
   btnScanCameras.addEventListener("click", () => scanUsbCameras());
 
   // ---------------- DATA FETCHING ----------------
-  async function fetchCameras() {
-    if (state.isFetchingCameras) return;
-    state.isFetchingCameras = true;
+  let cameraFetch = null;
+
+  // Joins a request already under way.
+  function fetchCameras() {
+    cameraFetch ??= loadCameras().finally(() => {
+      cameraFetch = null;
+    });
+    return cameraFetch;
+  }
+
+  // After a change: a request sent before it would still bring the old state.
+  async function refreshCameras() {
+    await cameraFetch;
+    await fetchCameras();
+  }
+
+  async function loadCameras() {
+    let data;
     try {
-      const data = await apiJson("/api/cameras");
-      state.cameras = data.cameras || [];
-      state.storage = data.storage || null;
-      state.settings = data.settings || null;
-      renderCameras();
-      renderStorageHud();
+      data = await apiJson("/api/cameras");
     } catch {
-      systemSummary.textContent = "LINK LOST // RECONNECTING TO LOCALHOST...";
-    } finally {
-      state.isFetchingCameras = false;
+      setText(systemSummary, "Can't reach EYEz. Trying again…");
+      return;
     }
+    state.cameras = data.cameras || [];
+    state.storage = data.storage || null;
+    state.settings = data.settings || null;
+    renderCameras();
+    renderStorage();
   }
 
   async function fetchRecordings({
@@ -1646,12 +1612,12 @@
           state.selectedClip = data.selected_clip;
         }
       }
-      renderStorageHud();
+      renderStorage();
       renderRecordingsList();
       return { ok: true };
     } catch (err) {
       if (reqId === state.recordingsReqSeq) {
-        showToast(err.message || "Failed loading archive");
+        showToast(err.message || "Couldn't load the clips");
       }
       return { ok: false };
     }
@@ -1673,7 +1639,7 @@
     const original = [title.textContent, text.textContent];
     const query = new URLSearchParams({ camera_id: cameraId, at });
     setActiveTab("recordings");
-    title.textContent = "FINDING THE CLIP";
+    title.textContent = "Finding the clip";
     text.textContent = "";
     // Stop as soon as the viewer picks something else.
     while (state.activeTab === "recordings" && !state.selectedClipId) {
@@ -1692,11 +1658,11 @@
         break;
       }
       if (found && !found.pending) {
-        title.textContent = "CLIP NOT AVAILABLE";
+        title.textContent = "Clip not available";
         text.textContent = "It was deleted, or nothing was recorded at that time.";
         return;
       }
-      title.textContent = found ? "STILL RECORDING" : "CONNECTING";
+      title.textContent = found ? "Still recording" : "Connecting";
       text.textContent = found ? "The clip plays here as soon as it is finished." : "";
       await new Promise((resolve) => window.setTimeout(resolve, 2000));
     }
