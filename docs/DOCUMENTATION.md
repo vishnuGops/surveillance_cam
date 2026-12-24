@@ -303,6 +303,9 @@ Measured 2026-11-24 on a Pi 3B+ **throttled to 600 MHz by under-voltage** (two c
 
 ## 9. Changelog
 
+### `v0.9.1` — 2026-12-24
+- **Fix: two play buttons on phones (`static/styles.css`):** Phone browsers draw their own play button over a video. EYEz's now shows only with a mouse.
+
 ### `v0.9.0` — 2026-12-24
 - **New look (`static/`, `docs/DESIGN.md`):** The dashboard uses vishnugops.com's design system, in light and dark, with plain wording. Every feature, API call and alert link works as before.
 - **Direct settings:** Recording, motion sensitivity and night vision show all their options instead of a button that cycles, so changing one no longer passes through **Off**.

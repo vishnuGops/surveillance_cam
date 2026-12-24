@@ -33,7 +33,7 @@ logger = logging.getLogger("surveillance.app")
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.9.1"
 
 
 def _install_windows_asyncio_filter() -> None:

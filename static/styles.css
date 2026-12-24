@@ -1004,6 +1004,13 @@ input[type="checkbox"]:disabled {
   pointer-events: none;
 }
 
+/* Phone browsers draw their own play button and spinner in the middle, and pause with them. */
+@media (pointer: coarse) {
+  .video-overlay {
+    display: none;
+  }
+}
+
 .play {
   display: grid;
   place-items: center;
